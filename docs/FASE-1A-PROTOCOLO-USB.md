@@ -1,383 +1,517 @@
-# Fase 1A — Contrato de Protocolo USB (V2)
+# Fase 1A — Contrato USB V2
 
-**Projeto:** Robô OBR 2026 — `obr-robot-V2/`  
-**Autor:** subagent-documentacao (subagente de documentação)  
-**Escopo:** Exclusivamente Markdown. Sem Rust, configuração, commits, builds, instalações ou dispositivos.  
-**Status:** Proposta de contrato para codec, sessão e futuros vetores de protocolo entre o Raspberry Pi (V2) e o Mega 2560 com PCB (V2), sobre cabo USB serial.
+Referência normativa para quem implementa e revisa o codec, a sessão e a parada
+do robô educacional OBR 2026. Define o perfil provisório de desktop compartilhado
+por Pi e Mega PCB; não descreve firmware já implementado nem certifica parada
+física. Transporte: USB serial, configuração inicial de 115200 baud.
 
----
+Escopo: seguimento de linha, sem visão no fio, periféricos ou autoteste com
+movimento. As decisões deste contrato concretizam a interface inicialmente aberta
+em [Reestruturação](REESTRUTURACAO.md). Integram [1A, 2D, 4B, 5D e 6C do
+plano](PLANO-10-FASES.md); nas fases 1–9 usam-se apenas dublês e relógios simulados.
 
-## 1. Escopo e fontes
+## 1. Gramática e framing
 
-Este documento especifica a **Fase 1A — Protocolo USB** do `PLANO-10-FASES.md`: enquadramento, unidades de movimento, confirmação, heartbeat, parada e rearme. Parte do serial textual a 115200 baud do legado como ponto de partida e registra o que a V2 precisa aceitar.
+### 1.1 Recepção incremental
 
-Fontes legadas lidas (apenas leitura; nenhuma alteração):
+Cada mensagem é conteúdo ASCII seguido de LF (`0A`), único terminador. O conteúdo
+tem de 0 a 95 bytes; vazio é ignorado, sem resposta. Os únicos bytes de conteúdo
+admissíveis são gráficos ASCII (`21`–`7E` hexadecimal), sujeitos ainda à gramática
+fechada da seção 1.2: não há espaços, normalização, minúsculas ou extensões.
+Tokens normativos são maiúsculos.
 
-- `obr-robot-legacy/raspberry/communication.py` — transporte serial do Pi (SerialTransport).
-- `obr-robot-legacy/raspberry/tests/test_serial_protocol.py` — testes de comportamento do transporte.
-- `obr-robot-legacy/arduino/firmware/robot_mega_pcb/robot_mega_pcb.ino` — sketch do Mega PCB (parser de comandos, watchdog, autoteste de boot).
-- `AGENTS.md` — regras do projeto e referências de migração.
-- `docs/REESTRUTURACAO.md` — decisões confirmadas e pendências da interface Pi–Mega.
-- `docs/PLANO-10-FASES.md` — definição da Fase 1A.
+O parser tem os estados ACUMULAR, CR_PENDENTE e DESCARTAR:
 
-Não houve leitura de documentos irmãos parciais de outras fases. Nenhum deles foi editado.
+- ACUMULAR guarda no máximo 95 bytes. LF entrega a linha completa e limpa o
+  acumulador. CR (`0D`) muda para CR_PENDENTE, sem contar como conteúdo.
+- CR_PENDENTE aceita exclusivamente LF: entrega o conteúdo e limpa o acumulador.
+  Qualquer outro byte torna a linha inválida, inclusive outro CR.
+- NUL, byte não gráfico fora do CR permitido, ou o 96º byte de conteúdo invalidam
+  a linha. O parser limpa o acumulador e entra em DESCARTAR.
+- DESCARTAR não acumula nem interpreta nenhum sufixo; somente LF retorna a
+  ACUMULAR. Cada linha inválida produz **no máximo um** `V2,EVT,FRAMING`.
+  A invalidação lógica ocorre na primeira falha; não espera LF.
+- EOF, reset ou fronteira de conexão comprovada descartam qualquer fragmento,
+  inclusive CR pendente. Fragmentos nunca são comandos.
 
----
+CRLF é aceito, mas CR exclusivamente imediatamente antes do LF. CR não é dado
+comum. NUL nunca é dado comum ou terminador no fio. Um buffer interno pode reservar
+95 posições mais um NUL de implementação; isso não acrescenta um byte permitido.
+Não existe parser de compatibilidade legado na V2. Em particular, a V2 **não**
+reinicia a acumulação depois de overflow dentro da mesma linha.
 
-## 2. O que o legado realmente aceita (fatos verificados, com citações)
+### 1.2 Campos e mensagens fechadas
 
-Esta seção registra **somente** comportamento observável nas fontes legadas citadas. Nada aqui declara compatibilidade da V2 com o legado; serve como base de comparação.
+Na notação a seguir, aspas delimitam literais, `|` indica alternativas e os nomes
+de campos não são transmitidos. Cada produção representa somente conteúdo; o
+remetente acrescenta LF (ou CRLF). Não há campos opcionais. ACK de parada tem
+duas produções explicitamente distintas, escolhidas pela existência de sessão.
 
-| Item | Comportamento legado | Fonte (caminho:linha) |
-|------|----------------------|-----------------------|
-| Taxa de baud | 115200 baud, default do transporte | `communication.py:22` (`baudrate: int = 115200`) |
-| Taxa de baud | `Serial.begin(115200)` e `Serial1.begin(115200)` | `robot_mega_pcb.ino:697-698` |
-| Taxa de baud | `kSerialBaudrate = 115200` | `robot_mega_pcb.ino:83` |
-| Enquadramento | Linhas de texto ASCII terminadas por `\n` | `communication.py:198` envia `(command + "\n")`; `robot_mega_pcb.ino:679-686` trata `\n` como fim de linha |
-| Carriage return | `\r` é ignorado (não encerra linha, é descartado) | `robot_mega_pcb.ino:676-678` (`if (value == '\r') { continue; }`) |
-| Capacidade de linha | Máximo 96 caracteres por linha; excedente zera a linha e emite `ERROR` | `robot_mega_pcb.ino:160-161` (`kSerialLineCapacity = 96`); `robot_mega_pcb.ino:687-690` |
-| Comando de movimento | `MOVE,vx,vy,wz` (três floats separados por vírgula) | `robot_mega_pcb.ino:586-606` |
-| Comando de parada | `STOP` | `robot_mega_pcb.ino:563-571` |
-| Parada de emergência | `EMERGENCY STOP` ou `EMERGENCY_STOP` | `robot_mega_pcb.ino:546-554` |
-| Liberação de emergência | `EMERGENCY RELEASE` ou `EMERGENCY_RELEASE` | `robot_mega_pcb.ino:556-561` |
-| Heartbeat / keepalive | `HEARTBEAT` do Pi para o Mega | `communication.py:109` (`send_command("HEARTBEAT")`); `robot_mega_pcb.ino:638-642` |
-| Ping | `PING` → `PONG` | `robot_mega_pcb.ino:632-636` |
-| Garra | `GRAB` / `RELEASE` | `robot_mega_pcb.ino:608-620` |
-| Servo | `SERVO,<angulo>` | `robot_mega_pcb.ino:622-630` |
-| Sensor ultrassom | `SENSOR,ULTRASONIC,ON|OFF` | `robot_mega_pcb.ino:644-668` |
-| Calibração | `CAL`, `CAL,ON|OFF`, `CAL,<m>,<duty>` | `robot_mega_pcb.ino:482-538` |
-| Resposta OK | `OK` para MOVE válido, STOP, HEARTBEAT, SERVO, PING, SENSOR | `robot_mega_pcb.ino:603, 569, 641, 628, 635, 656/664` |
-| Resposta ERROR | `ERROR` para comando desconhecido ou parâmetros inválidos | `robot_mega_pcb.ino:670`; linha longa `robot_mega_pcb.ino:689` |
-| Resposta emergência travada | `EMERGENCY_LOCKED` | `robot_mega_pcb.ino:552, 589` |
-| Resposta emergência liberada | `EMERGENCY_RELEASED` | `robot_mega_pcb.ino:560` |
-| Resposta PONG | `PONG` | `robot_mega_pcb.ino:635` |
-| Resposta captura/libera bola | `BALL_CAPTURED` / `BALL_DROPPED` | `robot_mega_pcb.ino:611, 619` |
-| Resposta calibration table | `CAL_TABLE ...` | `robot_mega_pcb.ino:470-479` |
-| Resposta calibration run | `CAL_RUN <m>,<duty>` | `robot_mega_pcb.ino:533-536` |
-| Resposta calibration on/off | `CAL_ON` / `CAL_OFF` | `robot_mega_pcb.ino:495, 503` |
-| Resposta boot started | `BOOT_TEST_STARTED` nas duas portas | `robot_mega_pcb.ino:334-335` |
-| Resposta boot done | `BOOT_TEST_DONE` nas duas portas | `robot_mega_pcb.ino:379-380` |
-| Resposta READY | `READY` nas duas portas ao final de `setup()` | `robot_mega_pcb.ino:704-705` |
-| Watchdog Mega | `kWatchdogTimeoutMs = 1000` ms; silêncio > 1 s para movimento zera saída e imprime `WATCHDOG` | `robot_mega_pcb.ino:73, 463-467` |
-| Watchdog Mega suspenso | Durante autoteste de boot (`loop:711` salta `handleWatchdog`) e durante `calibrationMode` (`handleWatchdog:452-462`) | `robot_mega_pcb.ino:711, 452-462` |
-| Watchdog Mega rearme | `resetWatchdog()` atualiza `g_lastCommandMs`; chamado em MOVE, HEARTBEAT, PING, GRAB, RELEASE, CAL,OFF | `robot_mega_pcb.ino:396-398, 602, 633, 639, 610, 617, 502` |
-| Watchdog do Pi | `SerialTransport._check_watchdog`: silêncio > `heartbeat_timeout` emite `WATCHDOG` e envia `STOP` | `communication.py:238-265` |
-| Heartbeat do Pi | Enviado a cada `heartbeat_interval` (default 1.0 s) | `communication.py:106-110` |
-| Timeouts default do Pi | `heartbeat_interval=1.0`, `heartbeat_timeout=2.5` | `communication.py:22` |
-| MOVE substitui MOVE pendente | Fila do Pi: novo MOVE remove MOVE anteriores | `test_serial_protocol.py:12-19` |
-| STOP limpa fila | `STOP` remove todos os comandos pendentes | `test_serial_protocol.py:21-28` |
-| EMERGENCY_STOP preempção | Remove todos os comandos pendentes | `test_serial_protocol.py:30-37` |
-| STOP durante autoteste | Responde `BOOT_TEST_BUSY` e não para | `robot_mega_pcb.ino:563-566` |
-| Qualquer comando durante autoteste | `MOVE,`, `CAL`, `GRAB`, `RELEASE`, `SERVO,` respondem `BOOT_TEST_BUSY` | `robot_mega_pcb.ino:573-578` |
-| EMERGENCY_STOP durante autoteste | Interrompe autoteste, ativa `g_safetyStopActive`, trava movimento, responde `EMERGENCY_LOCKED` | `robot_mega_pcb.ino:546-554` |
-| READY no boot | Impresso antes de `BOOT_TEST_DONE`; **não indica fim do autoteste** | `robot_mega_pcb.ino:704-705` vs `379-380`; `AGENTS.md:9` |
-| Porta ativa | `g_activeControlPort` aponta para a Stream que enviou o comando; respostas vão para essa porta | `robot_mega_pcb.ino:541, 165-166` |
-| Duas portas serial | `Serial` (USB) e `Serial1` (UART), ambas a 115200 | `robot_mega_pcb.ino:697-698` |
-| Comando vazio | Ignorado pelo transporte do Pi (`send_command` retorna se vazio) | `communication.py:54-55` |
-| Normalização Pi | Comandos são `strip().upper()` antes de enfileirar | `communication.py:56` |
-| Buffer de leitura Pi | Acumula bytes, divide por `\n`, ignora linhas vazias | `communication.py:212-236` |
+| Campo | Linguagem e limite |
+| --- | --- |
+| `ID`, `SID` | Exatamente 16 caracteres `[0-9A-F]`; inteiro hexadecimal não nulo |
+| `Q`, `G` | Decimal canônico de 1 a 4294967295, 1–10 dígitos, sem zeros iniciais |
+| `V` | `0`, ou decimal de 1 a 1000, ou `-` seguido de decimal de 1 a 1000; 1–5 bytes |
+| `T` | `CONFIRM|HEARTBEAT|RELEASE|ENABLE|DISABLE|MOVE|CLOSE` (máximo 9) |
+| `P` | `STOP|E_STOP` (máximo 6) |
+| `C` | `SESSION|SEQ|GEN|STATE|FORMAT|REPLAY|EXHAUSTED` (máximo 9) |
+| `A` | `DISABLED|ARMED|RUNNING|LOCKED` (máximo 8) |
+| `R` | `ERROR|STOP|E_STOP|LEASE_TIMEOUT|SESSION_TIMEOUT` (máximo 15) |
 
-### Observações de risco verificadas no legado (não são requisitos da V2, apenas contexto)
+Pi → Mega, e nenhuma outra mensagem:
 
-- O transporte do Pi **não preempte** um write já iniciado (comentário em `communication.py:58-59`).
-- O autoteste de boot do Mega **move os motores** (gira no lugar) antes de imprimir `BOOT_TEST_DONE` (`robot_mega_pcb.ino:328-381`).
-- `READY` é impresso **antes** do fim do autoteste (`robot_mega_pcb.ino:704-705`), então `READY` não autoriza movimento (`AGENTS.md:9`).
-
----
-
-## 3. O que a V2 exigirá (contrato proposto — valores marcados para validação posterior)
-
-Toda esta seção é **proposta da V2**, não comportamento verificado do legado. Valores marcados com **[PENDENTE DE VALIDAÇÃO]** devem ser confirmados em bancada ou pista antes de congelar.
-
-### 3.1 Princípios gerais
-
-1. **Autossuficiência:** o contrato define codec, sessão e vetores sem depender de documento irmão parcial.
-2. **Nenhum comando antigo reativa:** depois de parada, perda de comunicação ou partida, nenhum comando de movimento recebido anteriormente pode ser reaplicado. Cada ciclo de movimento exige um novo comando válido aceito após a condição de habilitação.
-3. **Partida sem movimento:** o robô parte com atuação desabilitada (saída zero para todas as rodas). Movimento só é liberado por um comando explícito de habilitação após quadro recente, comunicação operacional e linha válida.
-4. **Sinais:** avanço positivo é para frente; correção positiva vira à direita.
-5. **Prioridade de parada:** `STOP` / emergência tem prioridade sobre qualquer suavização, fila ou comando de movimento pendente.
-
----
-
-## 4. Camada de bytes e enquadramento
-
-### 4.1 Física e taxa
-
-- Interface: USB serial entre Raspberry Pi e Mega 2560 com PCB.
-- Taxa: **115200 baud** (mesma do legado; **[PENDENTE DE VALIDAÇÃO]** confirmar em bancada com o cabo USB e a PCB da V2).
-- Codificação: ASCII/UTF-8, apenas caracteres imprimíveis mais terminador.
-
-### 4.2 Enquadramento por linha
-
-- Cada mensagem é uma **linha de texto ASCII** terminada por um único caractere de fim de linha.
-- Terminador proposto para envio da V2 (ambos os lados): **`\n`** (LF).
-- Na recepção, **`\r` (CR) é ignorado e não encerra linha** (mesma regra do legado, `robot_mega_pcb.ino:676-678`), para tolerar terminais e adaptadores que enviam CRLF.
-- Uma linha é considerada completa quando ocorre `\n` ou quando o buffer atinge o limite de capacidade.
-
-### 4.3 Limites de linha
-
-- Capacidade máxima de linha: **96 caracteres** (incluindo terminador; mesma do legado, `robot_mega_pcb.ino:160-161`) — **[PENDENTE DE VALIDAÇÃO]** confirmar se suficiente para todos os comandos da V2.
-- Linha excedente: buffer é descartado e resposta `ERROR` é emitida (mesma do legado, `robot_mega_pcb.ino:687-690`).
-- Linha vazia (apenas terminador): ignorada, sem resposta (mesma do legado, `communication.py:229-230` e `robot_mega_pcb.ino:681`).
-
-### 4.4 Case e espaços
-
-- Comandos são normalizados para **maiúsculas** antes do parsing (mesma do legado, `communication.py:56` e `robot_mega_pcb.ino:543-544`).
-- Espaços em branco nas extremidades são removidos (`trim`) antes do parsing (mesma do legado, `robot_mega_pcb.ino:543`).
-
----
-
-## 5. Gramática e comandos
-
-### 5.1 Gramática (notação informal)
-
-```
-linha        := comando [separador argumentos] terminador
-comando      := token ASCII maiúsculo
-separador    := ','
-argumento    := número inteiro ou decimal com ponto opcional, ou token alfanumérico
-argumentos   := argumento (separador argumento)*
-terminador   := '\n'  (recepção também aceita '\r' ignorado)
+```text
+"V2,OPEN," ID
+"V2,CONFIRM," SID "," Q
+"V2,HEARTBEAT," SID "," Q
+"V2,RELEASE," SID "," Q "," G
+"V2,ENABLE," SID "," Q "," G
+"V2,DISABLE," SID "," Q
+"V2,MOVE," SID "," Q "," G "," V ",0," V
+"V2,CLOSE," SID "," Q
+"V2," P "," ID
 ```
 
-### 5.2 Conjunto de comandos proposto para a V2
-
-| Comando | Formato | Significado | Resposta esperada | Notas |
-|---------|---------|-------------|-------------------|-------|
-| `MOVE` | `MOVE,<vx>,<vy>,<wz>` | Novo comando de movimento (avanço, deslocamento lateral, rotação) | `OK` se aceito; `ERROR` se inválido; `EMERGENCY_LOCKED` se em parada de emergência | Substitui qualquer MOVE pendente na fila do remetente **[PENDENTE DE VALIDAÇÃO]** |
-| `STOP` | `STOP` | Parada suave imediata; saída zero nas rodas | `OK` | Prioridade máxima sobre fila e suavização |
-| `EMERGENCY_STOP` | `EMERGENCY_STOP` | Parada de emergência; trava movimento; exige `EMERGENCY_RELEASE` para rearme | `EMERGENCY_LOCKED` | Não pode ser desfeito por `STOP` |
-| `EMERGENCY_RELEASE` | `EMERGENCY_RELEASE` | Libera travamento de emergência; não reativa movimento sozinho | `EMERGENCY_RELEASED` | **[PENDENTE DE VALIDAÇÃO]** definir se requer novo comando de habilitação |
-| `HEARTBEAT` | `HEARTBEAT` | Keepalive do Pi para o Mega; renova watchdog local | `OK` | Enviado periodicamente pelo lado Pi |
-| `PING` | `PING` | Teste de conectividade | `PONG` | Útil para vetores de teste |
-| `ENABLE_MOTION` | `ENABLE_MOTION` | Habilita atuação (sai do estado "partida sem movimento") | `OK` se condições satisfeitas; `ERROR` caso contrário | **[PENDENTE DE VALIDAÇÃO]** nome e condições de habilitação |
-| `DISABLE_MOTION` | `DISABLE_MOTION` | Desabilita atuação; saída zero | `OK` | **[PENDENTE DE VALIDAÇÃO]** |
-
-Comandos do legado **não adotados** na primeira entrega da V2 (fora de escopo: obstáculos, resgate, garra, sensores auxiliares — `REESTRUTURACAO.md:31`):
-
-- `GRAB`, `RELEASE`, `SERVO,`, `SENSOR,`, `CAL,*` — fora do marco de seguimento de linha.
-
-### 5.3 Validação de `MOVE`
-
-- Deve ter exatamente três argumentos numéricos (`vx`, `vy`, `wz`).
-- Argumentos fora do intervalo aceitável → `ERROR`, sem movimento.
-- Qualquer comando malformado → `ERROR`, sem movimento.
-- Comando inválido **não pode virar movimento** (mesmo princípio do legado, `PLANO-10-FASES.md:49` "Comando inválido não pode virar movimento").
-
-### 5.4 Vetores de teste (futuros, 2D)
-
-Os vetores compartilhados de Fase 2D (`PLANO-10-FASES.md:24`) devem cobrir, pelo menos:
-
-- Linha válida completa `MOVE,180,0,20` → `OK`.
-- `MOVE` com menos ou mais de três argumentos → `ERROR`.
-- `MOVE` com argumento não numérico → `ERROR`.
-- Linha maior que 96 caracteres → `ERROR` e descarte de buffer.
-- `STOP` durante fila de MOVEs pendentes → `OK` e fila limpa.
-- `EMERGENCY_STOP` → `EMERGENCY_LOCKED`, movimento travado.
-- `EMERGENCY_RELEASE` após `EMERGENCY_STOP` → `EMERGENCY_RELEASED`.
-- `HEARTBEAT` → `OK`.
-- `PING` → `PONG`.
-- Comando desconhecido → `ERROR`.
-- Linha vazia → ignorada, sem resposta.
-- Linha terminada em `\r\n` → aceita, `\r` ignorado.
-
----
-
-## 6. Unidade e sinais dos comandos
-
-### 6.1 Convenção de sinais (coordenação obrigatória)
-
-- **Avanço positivo (`vx > 0`)** = robô se move para frente.
-- **Correção positiva (`vy > 0`)** = robô vira à direita.
-- Rotação (`wz`) segue a mesma convenção de direção do legado (**sentido horário / esquerda contra direita** conforme `robot_mega_pcb.ino:296-301`) — **[PENDENTE DE VALIDAÇÃO]** confirmar na PCB da V2.
-- Valores fora de `[-kMaxMotorSpeed, kMaxMotorSpeed]` são saturados ou rejeitados — **[PENDENTE DE VALIDAÇÃO]** definir limite numérico na V2 (legado usava 255, `robot_mega_pcb.ino:84`).
-
-### 6.2 Unidades
-
-- `vx`, `vy`, `wz`: unidades arbitrárias de comando de velocidade, mapeadas para duty PWM pelo firmware do Mega. Escala exata **[PENDENTE DE VALIDAÇÃO]** (definir em `1C · Referência da PCB` e `4C · Velocidade e limites`).
-- O zero absoluto significa parada de todas as rodas.
-
----
-
-## 7. Confirmações e erros
-
-### 7.1 Respostas do Mega (resposta por linha recebida)
-
-| Resposta | Significado |
-|----------|-------------|
-| `OK` | Comando válido aceito e executado (incluindo `MOVE`, `STOP`, `HEARTBEAT`, `ENABLE_MOTION`, `DISABLE_MOTION`) |
-| `ERROR` | Comando desconhecido, malformado, argumentos inválidos ou linha excedente. **Sem movimento.** |
-| `EMERGENCY_LOCKED` | Comando recebido enquanto em parada de emergência; movimento permanece travado |
-| `EMERGENCY_RELEASED` | Travamento de emergência liberado |
-| `PONG` | Resposta a `PING` |
-
-### 7.2 Eventos do transporte (lado Pi, não enviados pelo Mega)
-
-| Evento | Significado |
-|--------|-------------|
-| `WATCHDOG` | Silêncio da comunicação por mais de `heartbeat_timeout`; transporte envia `STOP` e avisa a aplicação |
-| Desconexão | Porta serial indisponível; aplicação trata como perda de comunicação |
-
-### 7.3 Política de erro
-
-- Cada linha inválida gera exatamente uma resposta `ERROR`.
-- Nenhum comando inválido gera movimento parcial.
-- Erros de parsing não colocam o robô em estado inconsistente: o último comando válido continua sendo o único candidato a execução (sujeito a watchdog e habilitação).
-
----
-
-## 8. Sessão: conexão, heartbeat e watchdog
-
-### 8.1 Conexão
-
-- O lado Pi inicia a conexão na porta USB candidata (mesma estratégia de fallback do legado, `communication.py:133-155`).
-- Após abertura bem-sucedida da porta, o transporte considera a conexão ativa e reinicia contadores de heartbeat e última mensagem recebida (mesma do legado, `communication.py:170-182`).
-- **[PENDENTE DE VALIDAÇÃO]** definir handshake de boas-vindas (ex.: Mega envia `READY` ou equivalente após boot; Pi aguarda ou não antes de enviar comandos).
-
-### 8.2 Heartbeat
-
-- O lado Pi envia `HEARTBEAT` a cada intervalo configurável (legacy default: 1.0 s, `communication.py:22`).
-- O Mega renova seu watchdog local ao receber qualquer comando válido, incluindo `HEARTBEAT` (legacy: `robot_mega_pcb.ino:638-641`).
-- **[PENDENTE DE VALIDAÇÃO]** definir intervalo e timeout do heartbeat na V2 (valores propostos: intervalo 1.0 s, timeout 2.5 s — mesmos do legado, mas devem ser reavaliados para a pista).
-
-### 8.3 Watchdog local do Mega
-
-- Se o Mega não receber comando válido por mais de `kWatchdogTimeoutMs` (legacy: 1000 ms, `robot_mega_pcb.ino:73`), ele para todos os motores e emite `WATCHDOG` na porta ativa (legacy: `robot_mega_pcb.ino:463-467`).
-- **[PENDENTE DE VALIDAÇÃO]** definir timeout de watchdog da V2 (proposto: 1000 ms, mesmo do legado, a confirmar em bancada).
-- O watchdog do Mega é suspenso durante qualquer autoteste de boot ou calibração, se esses existirem na V2 **[PENDENTE DE VALIDAÇÃO]**.
-
-### 8.4 Watchdog do transporte do Pi
-
-- Se o Pi não receber mensagem do Mega por mais de `heartbeat_timeout` (legacy default: 2.5 s, `communication.py:22`), o transporte emite evento `WATCHDOG`, envia `STOP` e mantém a conexão (legacy: `communication.py:238-265`).
-- **[PENDENTE DE VALIDAÇÃO]** definir se a V2 mantém o watchdog do Pi, o do Mega, ou ambos, e seus timeouts.
-
----
-
-## 9. Prioridade de parada e rearme
-
-### 9.1 Estados de atuação
-
-| Estado | Movimento permitido? | Como sair |
-|--------|----------------------|-----------|
-| `PARTIDA_SEM_MOVIMENTO` (boot) | Não. Saída zero nas rodas. | Comando explícito de habilitação (`ENABLE_MOTION`) após quadro recente, comunicação operacional e linha válida **[PENDENTE DE VALIDAÇÃO]** |
-| `HABILITADO` | Sim, sujeito a watchdog e quadro recente. | — |
-| `PARADO_POR_STOP` | Não. Saída zero. | Novo comando de movimento válido após habilitação |
-| `PARADO_POR_PERDA_DE_COMUNICACAO` | Não. Saída zero. Watchdog zera saída. | Restauração da comunicação + novo comando válido + habilitação |
-| `EMERGENCY_LOCKED` | Não. Travado por emergência. | `EMERGENCY_RELEASE` + novo comando de habilitação **[PENDENTE DE VALIDAÇÃO]** |
-
-### 9.2 Regras de parada
-
-1. **Partida não libera movimento:** ao iniciar (boot), o robô parte com saída zero. Nenhum comando de movimento recebido durante ou antes do boot é executado automaticamente.
-2. **Perda de comunicação não libera movimento:** se a comunicação cai (silêncio, desconexão, reset do Mega), a saída das rodas vai a zero imediatamente (watchdog local do Mega e/ou `STOP` do transporte do Pi).
-3. **Parada não libera movimento:** depois de `STOP`, perda de comunicação ou emergência, o robô permanece parado até receber um novo comando de habilitação seguido de um novo comando de movimento válido.
-4. **Nenhum comando antigo reativa:** comandos de movimento recebidos antes de uma parada/perda/reinício são descartados e não são reaplicados após o rearme. Cada ciclo exige um comando novo e válido.
-5. **Prioridade de `STOP`:** `STOP` e `EMERGENCY_STOP` têm prioridade sobre qualquer fila de comandos de movimento, suavização de controle ou heartbeat pendente. A fila de MOVEs pendentes do remetente é limpa ao receber `STOP` (mesma do legado, `test_serial_protocol.py:21-28`).
-
-### 9.3 Rearme
-
-- Rearme = sequência: conexão restaurada → comunicação operacional → `ENABLE_MOTION` aceito → novo `MOVE` válido aceito → movimento liberado.
-- **[PENDENTE DE VALIDAÇÃO]** definir se `ENABLE_MOTION` exige quadro recente de câmera e linha válida (regras do controle, `4B · Estados e bloqueios`).
-
----
-
-## 10. Boot sem movimento
-
-- No boot do Mega, a atuação começa com saída zero para todas as rodas (`stopAllMotors()` em `robot_mega_pcb.ino:240-242` e `stopMotion()` em `702`).
-- Se a V2 mantiver um autoteste de boot com movimento (como o legado, `robot_mega_pcb.ino:328-381`), ele deve ser decidido explicitamente antes da implementação (`REESTRUTURACAO.md:36`). **[PENDENTE DE VALIDAÇÃO]** decidir se a V2 mantém, altera ou remove o autoteste de boot.
-- `READY` (ou equivalente) no boot **não indica** que o movimento está liberado (`AGENTS.md:9`; `robot_mega_pcb.ino:704-705` imprime `READY` antes de `BOOT_TEST_DONE`).
-- Durante qualquer autoteste de boot, `STOP` comum não deve liberar movimento (legado responde `BOOT_TEST_BUSY`, `robot_mega_pcb.ino:563-566`); `EMERGENCY_STOP` interrompe o autoteste e trava (`robot_mega_pcb.ino:546-554`). **[PENDENTE DE VALIDAÇÃO]** definir comportamento equivalente na V2 se houver autoteste.
-
----
-
-## 11. Desconexão e reset
-
-### 11.1 Desconexão do lado Pi
-
-- Se a porta USB ficar indisponível, o transporte do Pi marca desconexão, fecha a porta e tenta reconectar após atraso (mesma do legado, `communication.py:112-131` e `143-142`).
-- Comandos de movimento pendentes na fila **não são reenviados** após reconexão (`PLANO-10-FASES.md:45` "Confirmar que desligar e reconectar não reenvia comandos de movimento pendentes").
-- Ao reconectar, o robô permanece em estado parado até novo comando de habilitação e novo `MOVE` válido.
-
-### 11.2 Reset do Mega
-
-- Um reset do Mega reinicia `setup()` e `loop()`; a saída volta a zero (`stopMotion()` em `702`).
-- Qualquer estado de movimento anterior é perdido; não há persistência de comando entre resets.
-- Após reset, o Mega responde apenas a novos comandos recebidos na porta ativa.
-
-### 11.3 Comportamento após reconexão/reset (resumo)
-
-- Nenhum comando de movimento pré-reset ou pré-desconexão é executado após o restabelecimento.
-- O primeiro comando aceito após reconexão deve ser de habilitação (ou o primeiro `MOVE` só é aceito se a habilitação estiver ativa — **[PENDENTE DE VALIDAÇÃO]**).
-
----
-
-## 12. Rejeição e replay de comandos antigos
-
-### 12.1 Rejeição
-
-São rejeitados (resposta `ERROR`, sem movimento):
-
-- Linha vazia ou apenas espaços.
-- Comando desconhecido (não está na tabela da seção 5.2).
-- `MOVE` com número de argumentos diferente de três.
-- `MOVE` com argumento não numérico.
-- Argumentos fora do intervalo definido **[PENDENTE DE VALIDAÇÃO]**.
-- Linha maior que 96 caracteres.
-- Qualquer comando recebido enquanto o Mega está em `EMERGENCY_LOCKED` (resposta `EMERGENCY_LOCKED`, não `ERROR`).
-
-### 12.2 Replay de comandos antigos
-
-- Um comando de movimento é válido apenas no ciclo de comunicação em que foi recebido e aceito.
-- Após parada, perda de comunicação, reconexão ou reset, comandos anteriores são **descartados** e não podem ser reaplicados.
-- A aplicação do Pi deve enviar um novo `MOVE` a cada ciclo de controle (não depender de repetição automática de comandos antigos).
-- **[PENDENTE DE VALIDAÇÃO]** definir mecanismo de sequência ou timestamp para detectar e rejeitar comandos duplicados/atrasados, se desejado para maior robustez.
-
----
-
-## 13. Matriz legado → V2
-
-| Tema | Legado (verificado) | V2 proposto (a validar) |
-|------|---------------------|-------------------------|
-| Taxa | 115200 baud | 115200 baud **[PENDENTE]** |
-| Enquadramento | Linha ASCII terminada em `\n`; `\r` ignorado | Mesma **[PENDENTE]** |
-| Capacidade de linha | 96 chars | 96 chars **[PENDENTE]** |
-| Comando movimento | `MOVE,vx,vy,wz` | `MOVE,vx,vy,wz` **[PENDENTE]** (unidades e escala a definir) |
-| Sinais | `vx>0` avança; `vy>0` direita (conforme comentário `robot_mega_pcb.ino:296-301`) | Idêntico **[PENDENTE na PCB V2]** |
-| Parada | `STOP` (OK); `EMERGENCY_STOP` (trava); `EMERGENCY_RELEASE` | `STOP`, `EMERGENCY_STOP`, `EMERGENCY_RELEASE` + `ENABLE_MOTION`/`DISABLE_MOTION` **[PENDENTE]** |
-| Heartbeat | `HEARTBEAT` do Pi a cada 1.0 s | `HEARTBEAT` a intervalo **[PENDENTE]** |
-| Watchdog Mega | 1000 ms de silêncio → parada + `WATCHDOG` | Timeout **[PENDENTE]** (proposto 1000 ms) |
-| Watchdog Pi | 2.5 s de silêncio → `WATCHDOG` + `STOP` | Timeout **[PENDENTE]** (proposto 2.5 s) |
-| Boot | `READY` antes de `BOOT_TEST_DONE`; autoteste move motores | Boot sem movimento; `READY` não libera **[PENDENTE]** autoteste |
-| Fila de comandos | MOVE substitui MOVE; STOP limpa fila; EMERGENCY_STOP preempte | Mesma política; nenhum comando antigo replay **[PENDENTE]** |
-| Reconexão | Não reenvia pendentes | Não reenvia pendentes; parado até habilitação + novo MOVE **[PENDENTE]** |
-
----
-
-## 14. Pendências e valores marcados para validação posterior
-
-Os itens abaixo são **propostos** e devem ser confirmados antes de congelar o contrato:
-
-1. Taxa de baud 115200 confirmada em bancada com o cabo USB e PCB da V2.
-2. Capacidade de linha de 96 caracteres suficiente para todos os comandos da V2.
-3. Unidades e escala de `vx`, `vy`, `wz` (mapeamento para duty PWM).
-4. Limite numérico de argumentos de `MOVE` (saturação vs. rejeição).
-5. Nome e condições do comando de habilitação (`ENABLE_MOTION` vs. outro).
-6. Se o watchdog do Pi, do Mega ou ambos são mantidos na V2, e seus timeouts (propostos: heartbeat 1.0 s, timeout Pi 2.5 s, watchdog Mega 1000 ms).
-7. Se a V2 mantém autoteste de boot com movimento; se sim, seu comportamento de parada/rearme.
-8. Se `EMERGENCY_RELEASE` por si só reativa movimento ou exige novo `ENABLE_MOTION`.
-9. Se `ENABLE_MOTION` exige quadro recente de câmera e linha válida (regras do controle de `4B`).
-10. Mecanismo de sequência/timestamp para detecção de comandos duplicados ou atrasados (opcional).
-
----
-
-## 15. Fontes citadas
-
-- `docs/PLANO-10-FASES.md` — definição da Fase 1A (linhas 14, 24, 45, 49).
-- `docs/REESTRUTURACAO.md` — decisões e pendências da interface Pi–Mega (linhas 21, 36).
-- `obr-robot-legacy/raspberry/communication.py` — transporte serial do Pi (linhas citadas na seção 2).
-- `obr-robot-legacy/raspberry/tests/test_serial_protocol.py` — testes de fila e watchdog (linhas citadas na seção 2).
-- `obr-robot-legacy/arduino/firmware/robot_mega_pcb/robot_mega_pcb.ino` — sketch do Mega PCB (linhas citadas na seção 2).
-- `AGENTS.md` — regras do projeto e referências de migração (linha 9).
-
----
-
-**Fim do documento FASE-1A-PROTOCOLO-USB.md.** Escopo exclusivamente Markdown. Nenhum arquivo de código, configuração, build ou dispositivo foi alterado.
+Mega → Pi, e nenhuma outra mensagem:
+
+```text
+"V2,OPENED," ID "," SID
+"V2,ACK," T "," SID "," Q "," G
+"V2,ACK0," P "," ID
+"V2,ACKG," P "," ID "," SID "," G
+"V2,ERR0,OPEN," ID "," C
+"V2,ERR0," P "," ID "," C
+"V2,ERR," T "," SID "," Q "," C
+"V2,EVT,FRAMING"
+"V2,EVT,FORMAT"
+"V2,EVT,IDENTITY"
+"V2,EVT," SID "," G "," A "," R
+```
+
+`OPENED` ecoa a **mesma tentativa ID** de OPEN; não é confirmação operacional.
+ACK confirma aceitação lógica de `T`, correlacionada por `(T,SID,Q)`, e informa a
+geração resultante `G`. ACK0 correlaciona `(P,ID)` quando não existe sessão; ACKG
+correlaciona `(P,ID,SID)` quando existe, inclusive sessão ainda não confirmada, e
+informa sua geração após parar. Pi conhece o ID global pendente mesmo sem sessão;
+não precisa de link operacional para solicitar parada. ACKG não confirma handshake.
+ERR/ERR0 rejeitam a requisição identificada e não confirmam ação aceita.
+
+EVT é diagnóstico assíncrono, nunca ACK. EVT sem IDs não confirma requisição.
+Somente um envelope completo com versão, tipo e campos de correlação canônicos
+permite ERR: em MOVE, os campos finais podem estar errados, desde que o envelope
+`SID,Q` seja inequívoco. Sem esse envelope, usa-se EVT FORMAT; falha de framing
+usa EVT FRAMING, não ERR. Não se promete resposta correlacionada a lixo sem ID.
+Os diagnósticos podem perder-se no transporte.
+
+Não há PING, PONG, aliases de comandos, sentinelas de sessão, campos implícitos,
+mensagens de visão ou outros comandos neste perfil V2.
+
+### 1.3 Movimento e prova de comprimento
+
+Em MOVE, os dois `V` são `vx` e `wz`, respectivamente; `vy` é literalmente `0`.
+São inteiros por mil do limite lógico de cada componente, resolução de uma
+unidade. `vx > 0` avança; `wz > 0` gira à direita/horário visto de cima.
+`vy` é translação lateral, não giro. Rejeitam-se excesso de faixa, `+`, fração,
+expoente, zero inicial, `-0` e campo vazio; não se satura valor inválido.
+
+Comprimentos máximos de conteúdo, somando literais, campos e vírgulas:
+
+| Família | Soma máxima em bytes |
+| --- | --- |
+| OPEN | `2+4+16+2 = 24` |
+| CONFIRM/HEARTBEAT/DISABLE/CLOSE | `2+9+16+10+3 = 40` |
+| ENABLE / RELEASE | `2+6+16+10+10+4 = 48` / `2+7+16+10+10+4 = 49` |
+| MOVE | `2+4+16+10+10+5+1+5+7 = 60` |
+| STOP/E_STOP | `2+6+16+2 = 26` |
+| OPENED | `2+6+16+16+3 = 43` |
+| ACK | `2+3+9+16+10+10+5 = 55` |
+| ACK0 / ACKG | `2+4+6+16+3 = 31` / `2+4+6+16+16+10+5 = 59` |
+| ERR0 | `2+4+6+16+9+4 = 41` |
+| ERR | `2+3+9+16+10+9+5 = 54` |
+| EVT sem IDs / com sessão | `2+3+8+2 = 15` / `2+3+16+10+8+15+5 = 59` |
+
+Portanto a maior mensagem válida tem **60 bytes de conteúdo**, 61 com LF ou 62
+com CRLF, abaixo de 95. Não se trata de largura de terminal. Os limites de
+framing aceitam até 95 bytes, mas não tornam válida uma produção inexistente.
+
+## 2. Estado, identidade e sessão
+
+### 2.1 Identidades, sequência e geração
+
+ID global do Pi identifica tanto tentativa OPEN quanto STOP/E_STOP. É inédito e
+estritamente crescente para cada nova requisição dessas famílias, inclusive após
+reset do Pi. SID é gerado pelo Mega a cada OPEN aceito e nunca reutilizado,
+inclusive após reset. Um esquema admissível para cada origem é época monotônica
+de boot de 32 bits seguida de contador de 32 bits, ambos sem wrap. A implementação
+de persistência não é prescrita aqui; não se autoriza escrita em dispositivo.
+
+O Mega compara ID com a marca global de requisições do Pi já consumidas e exige
+`ID > marca`. A marca deve sobreviver aos resets do receptor para impedir replay
+global; a origem deve preservar sua monotonicidade. Se não puder provar identidade
+nova, continuidade da marca ou ausência de wrap, o sistema permanece travado e
+não rearma; pode diagnosticar EVT IDENTITY. Não se substitui isso por timestamp
+de parede ou contador volátil. A associação é a este par Pi–Mega, não a emissores
+arbitrários; o protocolo não fornece autenticação criptográfica.
+
+Cada SID começa com `G=1`. Dentro dele, CONFIRM usa `Q=1`; toda requisição de
+sessão posterior exige `Q > último Q consumido`, estritamente, sem wrap. No Pi,
+um único despachante serial escolhe a próxima requisição pela prioridade existente
+e atribui `Q` às requisições de sessão em ordem real de despacho, somente quando
+selecionadas para iniciar escrita (antes de serializar bytes dessa requisição);
+nada recebe Q quando posto na fila, coalescido ou substituído antes de despacho.
+Lacunas são permitidas; atrasados e duplicados são obrigatoriamente rejeitados.
+Um envelope canônico da sessão corrente com Q maior consome Q mesmo se o comando
+for rejeitado por geração, estado ou argumentos. Sessão errada não altera sua
+marca Q. Essa regra de atribuição de Q articula-se com a política de prioridade e
+escrita da §3.2, onde Q só é consumido em dispatch real e STOP/E_STOP usam ID
+global sem consumir Q. ENABLE, MOVE e RELEASE comparam explicitamente
+`G recebido == G corrente` no Mega; RELEASE anterior a uma nova trava não a libera.
+CONFIRM usa Q=1; solicitações posteriores no mesmo SID são estritamente crescentes
+e Q atribuído não é reutilizado, inclusive em escrita incerta; manter política de
+falha já definida, sem retry. STOP/E_STOP continuam usando ID global, prioridade e
+sem esperar ACK normal, não consomem Q.
+
+Revogar autorização significa zerar as saídas lógicas, descartar MOVE e lease,
+desabilitar (ou manter LOCKED) e incrementar G. ENABLE aceito também incrementa G,
+iniciando outra autorização; o Pi precisa do ACK de ENABLE antes de gerar MOVE
+nessa geração. Não há incremento com wrap: se faltar valor representável,
+fecha-se a sessão e trava-se, sem aceitar rearme. IDs esgotados também impedem
+nova sessão. Nenhum comando é retransmitido com o mesmo identificador.
+
+### 2.2 Produto de estados e handshake
+
+O estado é `(sessão, atuação)`: sessão AUSENTE, ABERTA ou OPERACIONAL; atuação
+LOCKED, DISABLED, ARMED ou RUNNING. RUNNING exige sessão OPERACIONAL, autorização
+vigente e lease ativo. Toda combinação não autorizada tem saída lógica zero.
+
+No boot/reset: `(AUSENTE,LOCKED)`, saídas zero, nenhum lease ou comando herdado.
+A trava fail-safe pós-reset é obrigatória mesmo que a trava anterior não tenha
+persistência física. Não existe autoteste que mova neste marco.
+
+O handshake ocorre nesta ordem:
+
+1. Pi bloqueia movimento e envia OPEN com tentativa inédita. Mega aceita somente
+   ID maior que a marca, consome-o, para e revoga a sessão anterior, cria SID novo
+   com G=1 e Q ainda não consumido, e entra em ABERTA. Preserva LOCKED se travado;
+   caso contrário fica DISABLED. Responde OPENED com ID e SID.
+2. Pi aceita somente OPENED da tentativa pendente ainda dentro do prazo; envia
+   CONFIRM com esse SID e Q=1. Mega aceita somente na sessão ABERTA correspondente,
+   torna-a OPERACIONAL e inicia o relógio de sessão. Não habilita atuação.
+3. Mega envia ACK de CONFIRM com SID, Q=1 e G corrente (1 se não houve revogação
+   intermediária, por exemplo por STOP em ABERTA). Somente esse ACK tempestivo
+   torna a sessão operacional para o Pi. ACK perdido deixa o Pi bloqueado:
+   abandonar tentativa e iniciar novo OPEN, não repetir CONFIRM.
+
+ABERTA nunca permite ENABLE/MOVE. Um novo OPEN para/desabilita, não libera E-stop.
+CLOSE aceito responde ACK com a geração revogada e então fecha a sessão.
+Expiração, fechamento, reset ou perda de conexão conhecida exigem novo handshake;
+receber ENABLE na sessão antiga não restaura comunicação. Sem detecção de queda
+pelo Mega, seus prazos locais continuam valendo. Porta aberta não é sessão.
+
+### 2.3 Transições e regras padrão
+
+Antes de processar uma mensagem, o Mega aplica os prazos vencidos da seção 3.
+Entre comandos completos disponíveis no mesmo ciclo, E_STOP precede STOP e estes
+precedem o restante; não se reordenam os demais. Bytes ainda não completados não
+podem ser interpretados como parada.
+
+As regras a seguir são totais com os padrões de rejeição da última linha:
+
+| Entrada aceita | Pré-condição | Transição e resposta |
+| --- | --- | --- |
+| E_STOP com ID novo | Parser ativo, qualquer sessão/atuação | Zero, revoga G se houver sessão, LOCKED; ACK0 ou ACKG depois disso |
+| STOP com ID novo | Parser ativo, qualquer sessão/atuação | Zero, revoga G se houver sessão; DISABLED salvo LOCKED preservado; ACK0 ou ACKG depois disso |
+| RELEASE | Sessão OPERACIONAL, Q novo, G igual, LOCKED, liberação explicitamente autorizada pelo Pi | Revoga G, DISABLED, zero; ACK com G novo |
+| ENABLE | Sessão OPERACIONAL, Q novo, G igual, DISABLED | Incrementa G, ARMED, zero e sem lease; ACK com G novo |
+| MOVE | Sessão OPERACIONAL, Q novo, G igual, ARMED ou RUNNING, argumentos válidos | Aplica novo comando lógico, RUNNING; inicia/renova lease; ACK com G corrente |
+| DISABLE | Sessão OPERACIONAL, Q novo, qualquer atuação | Revoga G, zero, DISABLED salvo LOCKED; ACK com G novo |
+| HEARTBEAT | Sessão OPERACIONAL, Q novo, qualquer atuação | Renova apenas prazo de sessão; ACK com G corrente |
+| CLOSE | Sessão OPERACIONAL, Q novo | Revoga G, zero, preserva LOCKED ou DISABLED; ACK e sessão AUSENTE |
+| OPEN / CONFIRM | Conforme seção 2.2 | Conforme handshake, nunca movimento |
+| Qualquer outra entrada não vazia | Inclui erro de framing, sintaxe, SID, Q, G ou estado | Rejeita, zero e revoga G da sessão existente, preserva LOCKED; não renova prazo algum |
+
+No Pi, framing/sintaxe inválidos recebidos ou ERR da requisição corrente bloqueiam
+movimentos e solicitam STOP; não renovam prazos. Eventos de lease/erro da sessão
+corrente bloqueiam a autorização, mas não fecham por si a sessão; evento de
+expiração de sessão a fecha também no Pi. Respostas sem pendência correspondente
+são ignoradas como confirmação e nunca renovam os relógios. Não se responde a
+ACK/ERR/EVT com ACK, evitando ciclos de diagnósticos entre os dois lados.
+
+Para tornar rejeições no Mega determinísticas, validar nesta ordem: framing; envelope;
+SID existente (`SESSION`); Q estritamente novo (`SEQ`, consumindo-o se novo);
+produção e argumentos completos (`FORMAT`); G quando exigida (`GEN`); fase de
+sessão e atuação (`STATE`). CONFIRM exige ABERTA e Q=1; os demais T exigem
+OPERACIONAL. Falha de identidade comprovável impede aceite (`EXHAUSTED` quando
+identificável, EVT IDENTITY caso contrário). Em OPEN/STOP/E_STOP, envelope válido
+precede comparação da marca global (`REPLAY`); ID novo é consumido no aceite.
+Se uma transição exigiria G acima do máximo, fecha/trava sem ACK de sucesso;
+emite ERR EXHAUSTED quando houver envelope identificável. Q máximo pode ser
+consumido, mas não há Q novo representável depois dele: o Pi bloqueia, solicita
+parada global e inicia outro OPEN, sem tentar avançar Q ou reusar o máximo.
+Essas falhas nunca autorizam wrap.
+
+Na rejeição, sessão e prazo de sessão permanecem como estavam, salvo se já
+expirados. Lease é cancelado. Emite ERR correlacionado quando possível, ou EVT
+FORMAT/FRAMING; se há sessão, emite também EVT de estado com razão ERROR e G novo.
+Assim até um erro de sessão antiga não pode virar movimento. Para STOP/E_STOP
+com ID repetido/atrasado, não se aceita a requisição nem se envia ACK; a ação
+fail-safe de rejeição zera/revoga, e E_STOP ainda mantém/impõe LOCKED. Retorna
+ERR0 REPLAY quando identificável. Não atualizar a marca com ID menor.
+
+RELEASE é a única transição que sai de LOCKED e somente para DISABLED. O Pi
+exige autorização explícita de liberação, não a deduz de reconexão ou visão.
+STOP, DISABLE, OPEN, expiração e reboot nunca liberam a trava. ENABLE repetido
+em ARMED/RUNNING é erro, não reabilitação tácita. Apenas MOVE novo elegível após
+ENABLE é gatilho de aplicação de movimento. MOVE com todos os componentes zero
+também tem lease, mas significa somente zero lógico.
+
+O Pi, e **apenas o Pi**, verifica linha válida, quadro fresco e sua sessão
+operacional antes de ENABLE e antes de cada MOVE, inclusive ao retirar da fila.
+O critério de frescor pertence ao contrato de visão/4B, não a campos USB.
+O Mega verifica SID, Q, G, estado e relógios locais; não infere validade visual.
+Perda de aptidão no Pi bloqueia movimentos e solicita STOP, sem aguardar ACK.
+
+## 3. Relógios e parada
+
+### 3.1 Prazos independentes
+
+Todos os relógios são monotônicos locais; não há timestamp compartilhado no fio.
+Todo vencimento usa `decorrido >= prazo` e é tratado **antes** da mensagem no
+empate, inclusive ACK no Pi. Relógios não dependem de sucesso de escrita remota.
+
+| Prazo do perfil desktop | Início/renovação e efeito |
+| --- | --- |
+| Heartbeat Pi nominal 100 ms | Após ACK de CONFIRM; publica HEARTBEAT com SID/Q novos, mesmo sem MOVE |
+| Sessão Mega 400 ms | Desde CONFIRM aceito; somente HEARTBEAT atual aceito renova. Ao vencer: zero, revoga G, fecha sessão, EVT SESSION_TIMEOUT com SID anterior |
+| Lease Mega 150 ms | Desde último MOVE aceito; HEARTBEAT jamais renova. Ao vencer: zero, revoga G, desabilita, EVT LEASE_TIMEOUT; sessão permanece se não expirada |
+| ACK Pi 200 ms | Desde início da escrita de cada requisição, incluindo OPEN (espera OPENED). Ao vencer: bloqueia, abandona pendências, invalida sessão local e solicita STOP; novo handshake necessário |
+| Publicação MOVE Pi até 50 ms | Enquanto apto e autorizado, intervalo entre novos comandos publicados não pode exceder 50 ms. Não é taxa máxima nem garantia de entrega |
+| Escrita Pi 20 ms | Desde início de uma escrita; conclusão em `>=20 ms` já é falha local/incerta, conforme seção 3.2 |
+
+Antes do primeiro MOVE não há lease: ARMED fica com zero lógico, protegido pelo
+prazo de sessão. Se somente lease vencer, mantém-se sessão operacional: Pi obtém
+G corrente por EVT ou ACK de HEARTBEAT, reavalia aptidão, envia novo ENABLE com
+essa G e só após seu ACK envia MOVE novo. Não é obrigatório novo handshake.
+Se a sessão vencer, nenhum HEARTBEAT ou ENABLE atrasado a reabre.
+
+Quando ambos os prazos Mega vencem no mesmo instante, a expiração de sessão
+domina: uma revogação, zero, fechamento, um EVT SESSION_TIMEOUT; não emitir outra
+transição de lease. LOCKED é preservado. MOVE chegando exatamente aos 150 ms
+não renova lease: primeiro desabilita/revoga, depois rejeita o MOVE antigo.
+HEARTBEAT chegando exatamente aos 400 ms não renova sessão já fechada.
+
+Nenhum OPEN, MOVE, STOP, DISABLE, RELEASE, ENABLE, CLOSE, erro ou diagnóstico
+renova o prazo de sessão. Apenas MOVE aceito renova lease; rejeição cancela-o.
+Não se adia vencimento para transmitir EVT ou ACK. Um ACK antigo nunca restaura
+estado nem satisfaz outra pendência; Pi compara tipo, ID/SID/Q e prazo.
+Mesmo entre respostas tempestivas, o Pi nunca reduz G conhecida para o mesmo
+SID. ACK de geração anterior pode encerrar somente sua pendência, nunca habilitar
+ou criar MOVE; após bloqueio local, nenhum ACK pendente o desfaz.
+
+### 3.2 Escalonamento e escrita incerta
+
+No Pi a prioridade é **emergência > STOP > restante**. Na solicitação de parada,
+bloqueia imediatamente novos movimentos, descarta comandos ainda não escritos
+e invalida as pendências normais de ACK; respostas posteriores não rearmam.
+E_STOP substitui STOP ainda não escrito, nunca o contrário.
+
+Há no máximo uma escrita de linha em curso; bytes de linhas diferentes nunca
+são intercalados. Uma escrita já iniciada pode terminar antes dos 20 ms; em
+seguida a parada usa ID global novo sem aguardar ACK normal. Não se retenta MOVE.
+Uma linha já aceita pelo Mega antes da parada pode ter produzido saída lógica;
+prioridade de fila não desfaz bytes/ações anteriores.
+
+Na operação normal, ACKs de MOVE/HEARTBEAT podem ficar pendentes sem bloquear
+novas publicações/escritas; cada um é rastreado por sua tupla e por seu prazo
+próprio. A fila não escrita mantém somente o MOVE mais recente, e não atrasa
+HEARTBEAT devido ou parada. ENABLE e CONFIRM exigem seus ACKs antes da etapa
+dependente. Q é atribuído unicamente quando o despachante seleciona a requisição
+para escrita — nunca quando posta na fila, coalescida ou substituída antes do
+dispatch. Se não puder cumprir publicação/heartbeat, ou faltar capacidade para
+rastrear pendências, o Pi perde aptidão e solicita STOP, em vez de acumular MOVE.
+CONFIRM usa Q=1; solicitações posteriores no mesmo SID são estritamente crescentes
+e Q atribuído não é reutilizado, inclusive em escrita incerta; manter política de
+falha já definida, sem retry.
+
+**Prioridade e escalonamento:** emergência > STOP > restante. Na solicitação de
+parada, bloqueia imediatamente novos movimentos, descarta comandos ainda não escritos
+e invalida as pendências normais de ACK; respostas posteriores não rearmam.
+E_STOP substitui STOP ainda não escrito, nunca o contrário. STOP/E_STOP continuam
+usando ID global, prioridade e sem esperar ACK normal, não consomem Q. Isso
+articula-se com a regra de §2.1 onde Q só é consumido em dispatch real.
+
+**Política única para escrita parcial/incerta:** abandonar a conexão e todos os
+comandos pendentes; não enviar mais bytes nela, nem mesmo LF isolado ou uma nova
+linha de STOP concatenável. Não completar nem retransmitir a linha incerta.
+Só reabrir tráfego após comprovar uma fronteira de transporte que descarte os
+fragmentos e bytes retidos de **ambos** os lados, inclusive parser remoto e
+filas do transporte; mera reabertura da porta ou espera de 400 ms não prova isso.
+Na falta dessa prova, permanecer bloqueado, sem tentar ressincronização em banda.
+Após fronteira comprovada, usar novo OPEN/SID e o handshake completo; se houve
+reset, permanece LOCKED até RELEASE autorizado. Isso não prescreve procedimento
+de reset ou operação física de dispositivo.
+
+Essa política nunca acrescenta terminador ao MOVE parcial. Não pode impedir que
+uma linha inteira já entregue antes da falha tenha sido aceita: escrita local
+concluída não prova entrega, e escrita incerta não prova ausência de entrega.
+Perda silenciosa é possível; sem mais tráfego válido, lease e sessão cortam
+localmente no Mega. Os 20 ms limitam somente a decisão local do Pi, **não** a
+latência USB, a execução remota ou a distância/tempo de parada física.
+
+O Mega zera logicamente e invalida autorização **antes** de ACK de STOP/E_STOP.
+Isso não confirma velocidade zero, frenagem, latência real ou integridade do
+hardware. Sem parser ativo, nem mesmo aceitação de parada pelo fio é garantida.
+
+## 4. Vetores documentais compartilhados
+
+Estes são resultados esperados para 2D, não testes executáveis ou acionamento de
+motores. `\n`, `\r` e `\0` representam bytes LF, CR e NUL; não caracteres literais.
+As repetições indicadas em prosa servem apenas à contagem de framing.
+
+### 4.1 Codec e limites
+
+Os casos de codec não pressupõem sessão nem prometem ACK ou ação:
+
+| Entrada | Resultado do codec |
+| --- | --- |
+| `V2,MOVE,0000000100000001,4,3,180,0,20\n` | Produção MOVE válida: 37 bytes de conteúdo, 38 com LF |
+| A mesma linha com CRLF | Mesma produção, 39 bytes no fio |
+| Fragmentos `V2,MO` e `VE,0000000100000001,4,3,180,0,20\n` | Uma produção, nenhuma antes do LF |
+| `\n` ou `\r\n` | Vazio ignorado |
+| 95 bytes `A` e LF | Framing íntegro; gramática inválida → EVT FORMAT |
+| 95 bytes `A`, CR e LF | Framing íntegro; CR não conta; gramática inválida |
+| 96 bytes `A`, depois outro sufixo e LF | DESCARTAR desde o 96º; no máximo um EVT FRAMING; nenhum comando do sufixo |
+| `V2,\0STOP\n`, CR seguido de `X`, ou byte não ASCII | Linha inválida, descartar até LF, EVT FRAMING no máximo uma vez |
+| Fragmento MOVE sem LF seguido de EOF/reset | Descartado, nenhuma mensagem |
+
+No envelope MOVE da primeira linha, trocar `180` por `-1000` ou `1000` é
+numericamente válido; `1001`, `+1`, `01`, `-0`, `1.0`, `1E2` e vazio são
+inválidos. Trocar o `0` lateral por `1` ou acrescentar argumento é inválido.
+Um envelope recuperável produz ERR MOVE com o mesmo SID/Q, não ACK.
+
+### 4.2 Fluxo inicial e correlação
+
+Fase inicial: Mega recém-iniciado `(AUSENTE,LOCKED)`, identidades/épocas
+comprovadas; marca global anterior do Pi menor que `0000000100000001`.
+As linhas seguintes incluem LF implícito e ocorrem antes dos respectivos prazos:
+
+```text
+Pi    V2,OPEN,0000000100000001
+Mega  V2,OPENED,0000000100000001,0000000100000001
+Pi    V2,CONFIRM,0000000100000001,1
+Mega  V2,ACK,CONFIRM,0000000100000001,1,1
+Pi    V2,RELEASE,0000000100000001,2,1
+Mega  V2,ACK,RELEASE,0000000100000001,2,2
+Pi    V2,ENABLE,0000000100000001,3,2
+Mega  V2,ACK,ENABLE,0000000100000001,3,3
+Pi    V2,MOVE,0000000100000001,4,3,180,0,20
+Mega  V2,ACK,MOVE,0000000100000001,4,3
+Pi    V2,HEARTBEAT,0000000100000001,5
+Mega  V2,ACK,HEARTBEAT,0000000100000001,5,3
+```
+
+RELEASE pressupõe autorização explícita; ENABLE/MOVE pressupõem aptidão visual
+no Pi. Igualdade numérica entre tentativa e SID é permitida por serem domínios
+distintos, não implica identidade de significado. OPENED com outra tentativa,
+ACK com outro tipo/Q/SID ou EVT FRAMING não confirma nenhuma dessas requisições.
+
+### 4.3 Relógios, parada e sessão antiga
+
+Cada caso parte de sua própria fase inicial; não são continuação uns dos outros:
+
+| Fase inicial e entrada | Comparação e resultado esperado |
+| --- | --- |
+| OPERACIONAL/ARMED, G=3, nenhum MOVE; HEARTBEAT atual a cada 100 ms | Não existe lease; permanece zero, HEARTBEAT não cria MOVE |
+| OPERACIONAL/RUNNING, G=3, último MOVE em t=0; HEARTBEAT em t=100 | Em t=150, `150>=150`: revoga para G=4, DISABLED, EVT LEASE_TIMEOUT; sessão ainda operacional |
+| Mesmo caso; MOVE com G=3 chega em t=150 | Prazo primeiro, depois ERR GEN e nova revogação para G=5; nada se move; ACK HEARTBEAT pode informar G=5 para nova autorização |
+| CONFIRM em t=0, nenhum HEARTBEAT; MOVE aceito em t=250 | Em t=400 ambos vencem: sessão fecha, revoga uma vez, EVT SESSION_TIMEOUT, não EVT de lease |
+| Sessão sem heartbeat desde t=0; HEARTBEAT chega em t=400 | `400>=400`: fecha antes de processar; ERR SESSION; novo handshake |
+| Pi iniciou requisição em t=0; ACK correto chega em t=200 | `200>=200`: Pi expira primeiro, bloqueia e solicita STOP; ACK não vence deadline |
+| OPERACIONAL/RUNNING, SID `0000000100000001`, G=3; STOP com ID `0000000100000002` | Zero/revoga G=4 antes de `V2,ACKG,STOP,0000000100000002,0000000100000001,4`; MOVE atrasado G=3 rejeitado |
+| AUSENTE/LOCKED, marca menor; E_STOP ID `0000000100000002` | Aceito sem sessão: zero/trava antes de `V2,ACK0,E_STOP,0000000100000002` |
+| Q consumido=5; chega MOVE da sessão com Q=4 ou Q=5 | ERR SEQ, zero/revoga; não renova relógios; duplicado não é repetido |
+| LOCKED após E_STOP, G=4; RELEASE anterior com Q novo e G=3 | ERR GEN, mantém LOCKED e revoga G=5; só RELEASE novo com geração vigente pode liberar |
+| Após STOP, Pi solicita E_STOP antes de iniciar escrita de STOP | Descarta STOP não escrito, emite E_STOP com outro ID inédito; nenhum MOVE novo |
+| Reset após sessão anterior | AUSENTE/LOCKED, zero; época Mega nova, próximo SID por exemplo `0000000200000001`; SID anterior rejeitado, nunca rearma |
+| Nova sessão após OPEN inédito | Para/desabilita, mantém eventual LOCKED; MOVE de SID anterior produz ERR SESSION, não afeta prazos por renovação |
+| Escrita parcial/incerta | Nenhum LF de reparo ou retry MOVE; bloqueado até fronteira comprovada, então novo handshake |
+
+### 4.4 Vetor documental 2D — cenário de prioridade e Q atípico
+
+Cenário editorial com cronologia explícita, sem protocolos novos.
+
+Em dublê, `t` é tempo lógico do ensaio em ms; cada linha completa do Pi é entregue e o ACK correspondente volta no instante declarado, escrita acaba antes de 20 ms (zero latência é simplificação do dublê, não garantia física). Inicial AUSENTE/LOCKED, tentativa e SID novos `0000000100000001`; Pi tem liberação autorizada e fica apto para ENABLE/MOVE conforme 1B; nenhum MOVE anterior.
+
+t=0 Pi `V2,OPEN,0000000100000001` → Mega `V2,OPENED,0000000100000001,0000000100000001`.
+t=10 `V2,CONFIRM,0000000100000001,1` → `V2,ACK,CONFIRM,0000000100000001,1,1`.
+t=96 `V2,RELEASE,0000000100000001,2,1` → `V2,ACK,RELEASE,0000000100000001,2,2` (DISABLED).
+t=100 `V2,ENABLE,0000000100000001,3,2` → `V2,ACK,ENABLE,0000000100000001,3,3` (ARMED, G=3, saída zero, nenhum lease).
+t=108 apenas intenção interna MOVE `(vx=100,vy=0,wz=50)` entra na fila, SEM Q E SEM FRAME; t=109 outra intenção interna `(vx=200,vy=0,wz=30)` substitui primeira, AMBAS sem Q. No roteiro o despachante só volta a escolher para escrita em t=110.
+heartbeat devido 100ms após CONFIRM ACK vence sobre intenção sem Q, vai `V2,HEARTBEAT,0000000100000001,4` → `V2,ACK,HEARTBEAT,0000000100000001,4,3` e renova sessão, sem lease.
+t=111 sai no fio apenas o MOVE novo `V2,MOVE,0000000100000001,5,3,200,0,30` → `V2,ACK,MOVE,0000000100000001,5,3`; aqui começa o lease de 150ms (venceria em 261ms sem novo MOVE). Timer de sessão começou em 10ms/400ms e foi renovado em 110ms, sem expiração; ACKs recebem dentro de 200ms e escritas antes de 20ms; janelas de tempos são apenas para este vetor, não prosseguimento de toda sessão.
+
+As linhas transmitidas terminam em LF. As intenções internas de 108 ms e 109 ms não são mensagens no fio; somente a mais recente recebe Q=5 quando despachada, depois do HEARTBEAT com Q=4. A intenção descartada não consome Q nem gera resposta.
+
+| Pi → Mega (conteúdo) | Mega → Pi (conteúdo) |
+| --- | --- |
+| `V2,OPEN,0000000100000001` | `V2,OPENED,0000000100000001,0000000100000001` |
+| `V2,CONFIRM,0000000100000001,1` | `V2,ACK,CONFIRM,0000000100000001,1,1` |
+| `V2,RELEASE,0000000100000001,2,1` | `V2,ACK,RELEASE,0000000100000001,2,2` |
+| `V2,ENABLE,0000000100000001,3,2` | `V2,ACK,ENABLE,0000000100000001,3,3` |
+| intenções t108/109 sem Q, fora da gramática | — |
+| `V2,HEARTBEAT,0000000100000001,4` | `V2,ACK,HEARTBEAT,0000000100000001,4,3` |
+| `V2,MOVE,0000000100000001,5,3,200,0,30` | `V2,ACK,MOVE,0000000100000001,5,3` |
+
+## 5. Fatos primários do legado
+
+Esta seção é histórica, **não** gramática ou compatibilidade V2. As fontes são
+arquivos reais do checkout irmão:
+[sketch Mega PCB](../../obr-robot-legacy/arduino/firmware/robot_mega_pcb/robot_mega_pcb.ino),
+[transporte Pi](../../obr-robot-legacy/raspberry/communication.py) e
+[testes de serial](../../obr-robot-legacy/raspberry/tests/test_serial_protocol.py).
+As linhas citadas referem-se a esse checkout.
+
+| Fato legado verificado | Fonte primária |
+| --- | --- |
+| 115200 baud; USB Serial e UART Serial1 | Sketch 83, 697–698; `communication.py` 22 |
+| MOVE procura três separadores e chama `toFloat()` nas três substrings; não valida inteiro canônico nem toda a linguagem numérica V2 | Sketch 586–605, especialmente 592–599 |
+| PING renova watchdog e responde somente PONG, não OK | Sketch 632–635 |
+| HEARTBEAT responde OK | Sketch 638–641 |
+| Capacidade 96 posições: 95 bytes mais NUL; LF processa acumulado não vazio | Sketch 160–164, 679–685 |
+| Overflow zera comprimento, emite ERROR e volta a acumular os bytes seguintes da mesma linha; o sufixo pode ser interpretado ao próximo LF | Sketch 687–692; não há estado DESCARTAR |
+| CR é ignorado em qualquer posição, não só antes do LF | Sketch 676–678 |
+| Pi usa `strip().upper()` somente para classificar/priorizar; enfileira texto original e transmite `(command + "\n").encode("utf-8")` | `communication.py` 53–74, 198 |
+| Falha de escrita pode reenfileirar o comando, inclusive MOVE | `communication.py` 201–207 |
+| Renovam `g_lastCommandMs`: MOVE, HEARTBEAT, PING, GRAB, RELEASE, CAL,OFF | Sketch 396–398, 502, 602, 610, 617, 633, 639 |
+| STOP/SERVO/SENSOR não renovam esse watchdog | Sketch 563–571, 622–630, 644–668 |
+| Watchdog Mega usa `>1000 ms`, não o perfil V2; não roda durante autoteste e tem ramo próprio de calibração | Sketch 73, 451–467, 711–713 |
+| Pi tem heartbeat default 1 s e timeout de silêncio 2,5 s; ao vencer solicita STOP | `communication.py` 22, 106–110, 238–265 |
+| READY vem após iniciar autoteste, antes de BOOT_TEST_DONE; não libera movimento | Sketch 328–380, 699–705 |
+| STOP durante autoteste responde BOOT_TEST_BUSY; E-stop legado o interrompe e trava | Sketch 546–554, 563–578 |
+| Fila remove MOVE antigo; STOP/emergência limpam pendentes; testes não comprovam reconexão física | `communication.py` 56–71; `test_serial_protocol.py` 12–37 |
+| GRAB/RELEASE, SERVO, SENSOR e CAL existem no legado e ficam fora deste marco V2 | Sketch 482–538, 608–630, 644–668 |
+
+Também são referências [AGENTS da raiz](../../AGENTS.md), em particular a nota
+de autoteste, e [as referências de migração](REESTRUTURACAO.md#referências-e-pendências).
+O comportamento permissivo/overflow do legado não é requisito de preservação.
+
+## 6. Pendências de implementação e verificação física
+
+As decisões normativas já estão fixadas neste perfil; os itens seguintes não
+reabrem como opcionais sequência, geração, handshake, rejeição ou trava:
+
+- Implementar codec e vetores comuns (2D/5C/6A), sessão e filas (5D), estados e
+  relógios locais (4B/6C), incluindo fronteira comprovável de transporte e
+  identidades/marcas persistentes sem wrap. Sem prova, não rearma.
+- Verificar futuramente com dublês os limites exatos, fragmentação, prioridades,
+  deadlines empatados, ACKs atrasados, perda silenciosa, reset e sessões antigas.
+  Os vetores desta referência são documentais, não resultados de execução.
+- Calibrar posteriormente o perfil temporal e a conversão por mil para saídas
+  limitadas, com polaridade/pinagem da referência 1C. Faixa, sinais e rejeição
+  numérica aqui definidos não são pendências de decisão.
+- Confirmar somente nas fases físicas apropriadas baudrate/cabo, retenção de
+  buffers e resets reais, latência, corte local, direção, inércia e parada física.
+  Nenhum ACK USB substitui essa verificação ou revisão humana do contrato.
+
+Próxima entrega: transformar a seção 4 em dados compartilhados de 2D e confrontar
+Pi/Mega contra as mesmas transições e relógios simulados, sem operar hardware.

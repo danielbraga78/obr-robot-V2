@@ -12,6 +12,12 @@ resultados de validação.
 - Use `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
   `cargo test --locked` e `cargo build --locked` para verificar mudanças.
 
+## Ferramentas de PCB
+
+- Use KiCad e o KiCAD-MCP-Server para o futuro redesenho da PCB.
+- Mantenha o servidor restrito ao projeto V2 e em modo somente leitura até uma
+  tarefa autorizar alterações de projeto.
+
 ## Delegação
 
 - Resolva diretamente dúvidas e tarefas simples quando possível. Para trabalho

@@ -1,285 +1,275 @@
 # Fase 1B — Contrato câmera → visão → controle
 
-**Status:** proposta de contrato interno (fase 1, plano de 10 fases).  
-**Escopo:** somente Markdown. Sem Rust, sem configuração de build, sem commits, sem instalações, sem uso de dispositivo.  
-**Autor:** subagent-documentacao (execução direta, sem delegação).  
-**Revisão de contrato:** este documento corrige os 8 achados de revisão listados na seção 10 (veredito final); não é implementação executável.
+Este contrato é uma referência para quem implementa captura, percepção e controle da V2. Define como entregar quadros e observações sem confundir geometria, ausência de linha, ambiguidade, entrada inválida ou informação vencida.
 
----
+## 1. Escopo e dependências
 
-## 1. Contexto e escopo
+O item 1B do [plano](PLANO-10-FASES.md) define formato do quadro, esquerda/direita, erro lateral, confiança, ausência de linha e instante associado ao quadro. Este contrato atende também às interfaces de preparação da imagem (3A), estimação de geometria (3C), correção de direção (4A) e estados/bloqueios (4B).
 
-Este documento especifica o **contrato interno** entre três blocos da aplicação V2 (Raspberry Pi):
+A [reestruturação](REESTRUTURACAO.md) fixa a primeira entrega: seguir linha com Camera Module 2 via CSI, aplicação Rust no Pi e Mega PCB por USB. O contrato interno independe do backend físico e permite quadros sintéticos, reprodução e relógio simulado no desktop.
 
-1. **Câmera** — fonte de quadros (captura ou reprodução).
-2. **Visão** — detecção e geometria da linha.
-3. **Controle** — decisão de movimento a partir da saída da visão.
+Não define algoritmo de segmentação, ganhos, avanço, mistura de rodas, pinagem, backend CSI nem protocolo serial. Não afirma compatibilidade nativa da câmera, desempenho ou parada física. As [instruções da V2](../AGENTS.md) e as [instruções da raiz](../../AGENTS.md) delimitam segurança e revisão.
 
-Fonte do escopo: `docs/PLANO-10-FASES.md`, item **1B** ("Definir formato do quadro, convenção esquerda/direita, erro lateral, confiança, ausência de linha e instante associado ao quadro") e `docs/REESTRUTURACAO.md` (câmera: Raspberry Pi Camera Module 2 via CSI; primeira entrega: seguimento de linha).
+1A e 1D permanecem pontos de integração sujeitos a revisão, não fontes de regras adicionais implícitas. Para retomada, este contrato exige observação nova, link operacional, autorização conforme 1A e novo comando; não redefine a máquina de autorização do protocolo.
 
-**O que este contrato especifica:** o formato abstrato do quadro, a convenção de coordenadas, o sinal e domínio do erro lateral, a confiança, a distinção entre linha ausente e linha ambígua, entradas inválidas, o timestamp monotônico capturado, a idade e a ordem dos quadros.
+## 2. Envelope comum e representação do quadro
 
-**O que este contrato NÃO especifica (deixado a backends físicos ou a outras fases):**
-- backend de captura CSI real (backend físico, valores a medir na fase 10);
-- **valor numérico** do limite máximo de idade e da linha de referência vertical: esses valores são parâmetros de **1D — Casos e métricas**; este contrato (1B) fixa apenas as **unidades**, as **regras de comparação no limite**, a **expiração mesmo no silêncio** e o **comportamento na ausência ou configuração inválida**;
-- pinagem, polaridade e canais PWM da PCB (fase **1C — Referência da PCB**, ainda em construção);
-- protocolo USB/serial entre Pi e Mega (fase **1A — Protocolo USB**, ainda em construção).
+Cada quadro e sua observação carregam o mesmo envelope:
 
-Não afirme capacidades não testadas. Este documento define um contrato abstrato; não valida a câmera CSI nem o robô físico e pode ser verificado com imagens sintéticas e reprodução.
+| Campo | Representação | Regra |
+| --- | --- | --- |
+| `epoca_fonte` | Identificador opaco de época | Identifica a ativação da fonte; obrigatório, reconhecível pelo controle e não reutilizado na execução. |
+| `timestamp_captura_us` | `u64`, microssegundos | Instante de aquisição normalizado no domínio monotônico comparável ao relógio do controle; intervalo `[0, u64::MAX]`. |
 
----
+O adaptador estabelece o envelope antes de entregar o quadro. Quadro → visão → observação → controle preserva os dois campos inalterados. O instante de processamento ou entrega não substitui o instante de captura. Metadados de rastreio não substituem o envelope.
 
-## 2. Princípios
+Além do envelope, o quadro contém:
 
-- **Imagens sintéticas e reprodução:** o contrato deve ser implementável e testável no desktop com quadros gerados deterministicamente (fase **2B — Imagens de referência**).
-- **Sem uso de dispositivo:** nenhuma operação pressupõe câmera real, Mega 2560, PCB ou pista física.
-- **Leitura é padrão:** este documento não altera `REESTRUTURACAO.md`, `PLANO-10-FASES.md` nem qualquer outro arquivo irmão; não os usa incompletos como norma.
-- **Fatos verificados vs pendências:** fatos vêm dos documentos lidos na seção 7 (Evidência primária); pendências são listadas na seção 8.
+| Campo | Representação | Regra da base |
+| --- | --- | --- |
+| `formato` | Enumeração de formato | Somente `GRAY8` aceito. |
+| `largura`, `altura` | `u32` | Dimensões positivas do quadro inteiro. |
+| `stride` | `u32`, bytes | Distância entre inícios de linhas; `stride >= largura`. |
+| `canais` | `u8` | Exatamente `1`. |
+| `orientacao` | Enumeração | `NORMAL`, `ROT_180`, `FLIP_H` ou `FLIP_V`. |
+| `dados` | Slice de `u8` | Comprimento real exatamente `altura × stride`. |
 
----
+### 2.1 GRAY8, stride e padding
 
-## 3. Contrato interno (abstrato)
+`GRAY8` usa um canal, um byte por canal e um byte por pixel. Cada linha ocupa `stride` bytes: os primeiros `largura` são pixels; os restantes são padding não interpretado, inclusive na última linha.
 
-### 3.1 Quadro de imagem
+O comprimento real do slice deve ser **exatamente** `altura × stride`. Truncamento e excesso são inválidos, mesmo que o produtor declare o excesso. A base sempre rejeita `RGB24`, `YUV420` e qualquer outro formato; uma futura extensão exige outro contrato completo, não uma exceção nesta base.
 
-Cada quadro entregue pela câmera à visão deve conter os campos abaixo. A visão não interpreta o backend físico; recebe o quadro já descodificado neste formato.
+Multiplicações, somas, conversões de representação e índices são checked: incluem o tamanho esperado, conversão entre `u32` e `usize` e índice `y × stride + x`. Um pixel só é acessível com `0 <= x < largura`, `0 <= y < altura` e índice dentro do slice. Falha de aritmética, conversão ou limites invalida o quadro; não há wrap, saturação ou leitura parcial.
 
-| Campo | Tipo | Domínio / valores | Obrigatório | Observações |
-|-------|------|-------------------|-------------|-------------|
-| `formato` | enum | `GRAY8`, `RGB24`, `YUV420` (apenas `GRAY8` obrigatório neste contrato) | Sim | `GRAY8` é o mínimo comum obrigatório; a visão deve aceitá-lo. `RGB24` e `YUV420` são candidatos de extensão, fora da base; rejeitados se não especificados por completo (veja abaixo). |
-| `largura` | u32 | > 0 | Sim | Número de colunas do quadro. |
-| `altura` | u32 | > 0 | Sim | Número de linhas do quadro. |
-| `stride` | u32 | ≥ largura × bytes_por_pixel | Sim | Distância em bytes entre o início de duas linhas consecutivas. Permite padding; a visão deve usar `stride`, não `largura × bpp`, para indexar linhas. |
-| `canais` | u8 | 1 (GRAY8) ou 3 (RGB24) | Sim | 1 para monocromático, 3 para colorido. |
-| `orientacao` | enum | `NORMAL`, `ROT_180`, `FLIP_H`, `FLIP_V` | Sim | Orientação do quadro relativo à montagem da câmera e à direita do robô. A visão converte para o sistema canônico antes de calcular erro. |
-| `dados` | slice de u8 | `altura × stride` bytes alocados (ou mais, com excesso explícito) | Sim | Conteúdo dos pixels. |
-| `timestamp_captura` | u64 | µs monotônico, domínio [0, u64::MAX] | Sim | Instante de aquisição (seção 3.8). |
+Exemplo com offsets globais baseados em zero: `largura=4`, `altura=2`, `stride=6`:
 
-**Formato canônico `GRAY8`:** exatamente **1 byte por pixel** (1 canal, 8 bits), ou seja, `canais = 1` e `bytes_por_pixel = 1`. `RGB24` (3 bytes/pixel) e `YUV420` são formatos candidatos fora da base deste contrato; a visão os rejeita como "formato não suportado" a menos que estejam **completamente especificados** (bytes por canal/pixel, plano único ou múltiplo, stride por plano, subsamplagem, ordem de bytes, intervalo/range e domínio de cores). Sem especificação completa → rejeição inequívoca.
+| Comprimento real | Resultado |
+| --- | --- |
+| `12` | Aceito quanto ao layout: pixels `0–3` e `6–9`; padding `4–5` e `10–11`. |
+| `11` | Rejeitado: truncado, mesmo que o byte ausente fosse padding. |
+| `13` | Rejeitado: excedente, sem exceção por declaração do produtor. |
 
-**Stride e padding:** `stride` é a distância em bytes entre o início de duas linhas consecutivas; `stride ≥ largura × bytes_por_pixel` (para `GRAY8`, `stride ≥ largura`). Cada linha ocupa exatamente `stride` bytes; os bytes de padding entre o último pixel válido de uma linha e o início da próxima **não são interpretados**, e a regra vale **inclusive para a última linha** (os bytes após a última linha válida, até completar `altura × stride`, são padding e não são lidos como pixels).
+Com `stride=largura=4` e `altura=2`, o comprimento exato é `8` e não existe padding.
 
-**Slice `dados`:** o comprimento exato esperado é `altura × stride`. Se o buffer alocado for maior, o excedente além de `altura × stride` deve ser **declarado explicitamente** (campo próprio ou política documentada) e não é interpretado como pixels do quadro. Rejeitar quadro com `len(dados) < altura × stride`.
+## 3. Coordenadas, orientação e região de interesse
 
-**Operações verificadas:** `largura × bytes_por_pixel`, `altura × stride` e a indexação de linha `y × stride + x` devem ser computadas com multiplicação/conversão (`u32`↔`usize`) e indexação checadas contra overflow e bounds; `x ∈ [0, largura)`, `y ∈ [0, altura)`. Não há acesso fora do domínio, sem exceção.
+Todas as medidas entregues ao controle usam o quadro canônico inteiro: origem no canto superior esquerdo, x crescente para a direita do robô e y crescente para baixo. Coordenadas inteiras identificam centros de pixels. O pixel `(x,y)` ocupa `[x−0,5,x+0,5) × [y−0,5,y+0,5)` em unidades de pixel.
 
-### 3.2 Coordenadas, orientação e ponto de referência
+A orientação descreve a relação do buffer com a montagem e a direita do robô. Para largura `W` e altura `H`, aplique a transformação buffer → canônico antes de recortar ou estimar geometria:
 
-- Sistema de coordenadas da visão: 2D, inteiro, origem no **canto superior esquerdo** do quadro (após correção de orientação). O eixo x cresce para a **direita** e o eixo y cresce para **baixo**, na orientação canônica.
-- **Centros dos pixels:** coordenadas inteiras referenciam centros de pixel; o pixel `(x, y)` cobre o contíguo `[x − 0.5, x + 0.5) × [y − 0.5, y + 0.5)` em unidades do quadro. Detecções inteiras são índices de coluna/linha (centros de pixel). Médias ponderadas, se usadas, são em ponto flutuante com **regra de arredondamento declarada** ao converter para inteiro (ex.: round half away from zero).
-- `orientacao` está **vinculada à montagem da câmera e à direita do robô**: descreve como o quadro do sensor se monta em relação à direita do robô (ex.: a direita do quadro = a direita do robô, ou invertida).
-- A orientação é aplicada **prévia ao recorte** e a qualquer conversão de coordenadas: primeiro corrige `orientacao` para o quadro canônico, depois recorta/converte.
-- **Transformações exatas buffer → canônico** `(x', y')` sobre quadro de `(largura L, altura A)`:
-  - `NORMAL`: `(x, y)`
-  - `ROT_180`: `(L − 1 − x, A − 1 − y)`
-  - `FLIP_H`: `(L − 1 − x, y)`
-  - `FLIP_V`: `(x, A − 1 − y)`
-- **Conversão para coordenada global/canônica:** após aplicar `orientacao`, as coordenadas já estão no sistema canônico do quadro (origem canto superior esquerdo, x para a direita do robô, y para baixo). Uma **linha vertical** (x constante) permanece vertical sob `NORMAL`/`FLIP_V` e tem x constante mapeado sob `ROT_180`/`FLIP_H`; a detecção de "linha vertical" é x constante no quadro canônico e não depende do recorte aplicado antes da orientação.
-- **Ponto de referência para o erro lateral:** centro horizontal do quadro, `x_ref = largura / 2` (divisão inteira, floor). O ponto de referência vertical (linha de varredura da pista) é um **parâmetro dependente de 1D** (seção 6) e não está fixo neste contrato.
+| Orientação | Coordenada canônica a partir de `(x,y)` do buffer |
+| --- | --- |
+| `NORMAL` | `(x, y)` |
+| `ROT_180` | `(W−1−x, H−1−y)` |
+| `FLIP_H` | `(W−1−x, y)` |
+| `FLIP_V` | `(x, H−1−y)` |
 
-### 3.3 Erro lateral
+Uma linha vertical tem x constante no quadro canônico. As quatro transformações preservam sua verticalidade, embora possam mudar sua coluna.
 
-O erro lateral é a saída primária da visão para o controle.
+A região de interesse (ROI) é canônica, semiaberta, com origem inteira `(x0,y0)` e dimensões positivas `w_roi × h_roi`:
 
-| Propriedade | Especificação |
-|-------------|---------------|
-| Nome | `erro_lateral` |
-| Unidade | pixels do quadro (domínio da imagem) |
-| Definição | `erro_lateral = x_linha − x_ref`, onde `x_linha` é a posição horizontal estimada da linha no ponto de referência vertical e `x_ref = largura / 2` (floor). |
-| Sinal | **direita positiva**: `erro_lateral > 0` = linha à **direita** do centro; `erro_lateral < 0` = linha à **esquerda**; `erro_lateral = 0` = linha centrada no ponto de referência. |
-| Domínio realmente alcançável (índices inteiros) | `x_linha ∈ [0, largura − 1]` ⇒ `erro_lateral ∈ [−⌊largura/2⌋, largura − 1 − ⌊largura/2⌋]`. |
+- `0 <= x0`, `0 <= y0`, `x0+w_roi <= W`, `y0+h_roi <= H`;
+- domínio da ROI: `[x0,x0+w_roi) × [y0,y0+h_roi)`;
+- conversão local → global: `x_global=x0+x_local`, `y_global=y0+y_local`;
+- referência horizontal: `x_ref=floor(W/2)`, sempre do quadro inteiro;
+- referência vertical: `y_ref` é uma linha inteira configurada no quadro canônico, com `y0 <= y_ref < y0+h_roi`;
+- referência vertical local: `y_local_ref=y_ref−y0`.
 
-**Exemplos de paridade (centros e bordas):**
-- `largura = 640` (par): `x_ref = 320`; colunas válidas 0..639; erro ∈ `[−320, +319]`; borda esquerda `x = 0` → −320; borda direita `x = 639` → +319; **não existe erro +320** com índice inteiro de pixel (320 estaria fora do quadro).
-- `largura = 639` (ímpar): `x_ref = 319`; colunas válidas 0..638; erro ∈ `[−319, +319]`; centro exato `x = 319` → 0; bordas simétricas.
+Verifique somas, subtrações, conversões e limites da ROI antes de usá-la. Para centros locais inteiros, os domínios são `0..w_roi−1` e `0..h_roi−1`. Centroides reais finitos respeitam esses mesmos extremos de centros; pertencer apenas à área contínua do pixel de borda não autoriza uma coordenada fora deles. ROI ou referência ausente/inválida é configuração inválida e impede movimento.
 
-**Zero não é sentinela:** `erro_lateral = 0` significa linha centrada no ponto de referência; nunca indica ausência ou invalidez. Ausência/invalidez são sinalizadas por `linha_valida = false` com erro indefinido e motivo de rejeição.
+Exemplos de orientação e recorte:
 
-**Sem inferir movimento de erro zero:** erro zero não indica robô parado nem ausência de desvio a corrigir; o controle não deve inferir movimento (ou parada) apenas do valor do erro.
+- `W=639`, `H=479`, `FLIP_H`: ponto do buffer `(150,200)` vira `(488,200)`. Na ROI canônica `x=[100,500)`, `y=[100,400)`, o ponto local é `(388,100)`; a conversão global recupera `(488,200)`.
+- `W=640`, ROI `x=[100,500)`, `y=[200,480)`, `y_ref=400`: `y_local_ref=200`. Com `x_local=200`, `x_global=300`, `x_ref=320` e erro lateral `−20`, não zero.
 
-**Tipo/arredondamento:** se `x_linha` vem de média ponderada (ponto flutuante), converta para inteiro com regra declarada **antes** de subtrair `x_ref`; documente o tipo (`u32`/`i32`/`f32`) em cada fronteira de interface.
+## 4. Estado discriminado da observação
 
-### 3.4 Direção da linha / ângulo (extensão opcional)
+O payload é exatamente uma das quatro variantes da tabela. Não existe booleano paralelo `linha_valida`. Apenas `Valida` contém geometria, erro lateral, confiança e ângulo opcional; as outras variantes não contêm esses campos, nem candidatos geométricos na interface de controle.
 
-A saída obrigatória do contrato 1B para o controle é `erro_lateral`. A direção/ângulo da linha é informação auxiliar.
+| Variante | Condição | Campos do payload |
+| --- | --- | --- |
+| `Valida` | Hipótese única elegível, selecionada inequivocamente, geometria dentro do domínio e confiança finita em `[0,1]` maior ou igual ao limiar válido do perfil. | Geometria canônica em `y_ref`, `erro_lateral`, `confianca` e `angulo_graus` opcional. |
+| `Ausente` | Sem evidência de linha. | Nenhum campo geométrico, erro, confiança ou ângulo. |
+| `Ambigua` | Hipóteses incompatíveis sem seleção inequívoca, ou evidência insuficiente para aceitar uma hipótese, inclusive confiança finita abaixo do limiar. | Nenhum campo geométrico, erro, confiança ou ângulo. |
+| `Invalida` | Quadro, configuração ou resultado viola o contrato. | `motivo` obrigatório; nenhum campo geométrico, erro, confiança ou ângulo. |
 
-Qualquer ângulo que cruze a interface visão→controle deve definir: **unidade**, **intervalo (domínio)**, **referencial** (ex.: 0° = linha vertical no quadro), **sinal** (sentido de rotação) e **ausência** (o que significa não haver ângulo). Se este contrato não fixar esses valores, a direção é explicitamente uma **extensão não interoperável**: a visão pode calculá-la internamente (3C) e o controle pode consumi-la (4A) apenas se ambas as partes assinarem uma interface concreta na integração; 1B por si não garante interoperabilidade de direção. Atenção: 3C estima geometria (posição, direção, confiança) e 4A aplica correção de direção; harmonizar unidades e exemplos no momento da integração (3C/4A), não neste contrato.
+Havendo violação do contrato, `Invalida` tem precedência sobre a classificação perceptiva. Exemplos de motivos: `layout_invalido`, `formato_nao_suportado`, `aritmetica_invalida`, `roi_invalida`, `configuracao_invalida`, `nao_finito` e `geometria_fora_do_dominio`.
 
-### 3.5 Confiança
+`NaN` ou infinito em geometria, confiança ou ângulo presente implica `Invalida`, nunca `Ambigua`. Confiança fora de `[0,1]`, geometria fora do domínio ou ângulo presente fora de `(-90,90)` também implica `Invalida`. Isso inclui a validação do resultado antes de construir `Valida` e a defesa do consumidor contra payload malformado.
 
-| Propriedade | Especificação |
-|-------------|---------------|
-| Nome | `confianca` |
-| Domínio | `[0.0, 1.0]` (ponto flutuante) |
-| Semântica | `1.0` = detecção firme e unívoca da linha; `0.0` = nenhuma evidência confiável. Valores intermediários expressam grau de certeza da visão sobre `erro_lateral` (e direção, se usada). |
-| Uso pelo controle | cabe ao controle decidir como usar `confianca` (ex.: reduzir avanço sob baixa confiança). O controle não deve interpretar `confianca` como probabilidade de acerto a menos que a visão documente essa calibração. |
+Falhas de envelope são descartes temporais conforme a seção 7, não um novo payload `Invalida` que revoga por si só uma observação ainda fresca. Um quadro com envelope temporal aceito e layout inválido, por outro lado, produz `Invalida` e revoga a ativa.
 
-A confiança **não** é um substituto para a distinção linha ausente vs ambígua (seção 3.6). Valores não finitos (`NaN`, `±Inf`) em `confianca` são rejeitados inequivocamente (seção 3.7).
+### 4.1 Confiança e limiar
 
-### 3.6 Estados: válido / ausente / ambígua / entrada inválida
+`confianca` usa `f64` finito em `[0,1]`. Expressa a força da evidência da hipótese selecionada, não uma probabilidade calibrada de acerto. A confiança não substitui os estados.
 
-São estados **disjuntos e mutuamente exclusivos** por quadro:
+O perfil deve configurar explicitamente um limiar finito em `[0,1]`. Limiar ausente, `NaN`, infinito ou fora desse intervalo é configuração inválida: impede movimento, limpa a observação ativa e solicita STOP/zero lógico. Não existe fallback silencioso.
 
-| Estado | Condição | Dados entregues | Domínio de `erro_lateral` | Geometria acionável | Uso pelo controle |
-|--------|----------|-----------------|---------------------------|---------------------|-------------------|
-| **válido** | linha detectada de forma unívoca | `linha_valida = true`, `erro_lateral` definido, `confianca` acima do limiar de uso da visão | dentro do domínio alcançável (3.3) | **sim** — somente neste estado há geometria acionável | segue com correção baseada no erro |
-| **ausente** | não há evidência suficiente de linha | `linha_valida = false`, `erro_lateral` indefinido, `confianca ≈ 0` | — | **não** | perda de linha, não desvio |
-| **ambígua** | evidência conflitante (dois candidatos, candidato fraco, fundo ruidoso) | `linha_valida = false` ou `true` com confiança baixa, conforme política da visão; `erro_lateral` se reportado, com baixa confiança | se reportado, dentro do domínio | **não** (ou com restrição de política) | cautela (ex.: reduzir avanço); não confunde com ausência total |
-| **entrada inválida** | quadro rejeitado (seção 3.7) ou fora de domínio de timestamp (3.8) | `linha_valida = false`, sem erro, código de motivo de rejeição | — | **não** | nenhum comando de movimento implícito |
+A fixture de referência declara explicitamente **limiar `0,5`**; esse default de fixture não preenche uma configuração de perfil ausente. Com hipótese única elegível e demais requisitos satisfeitos, confiança `0,5` aceita o empate; `0,499` resulta em `Ambigua`. Duas hipóteses incompatíveis sem seleção inequívoca continuam `Ambigua`, mesmo que ambas ultrapassem o limiar.
 
-Regras gerais:
-- **Zero não é sentinela** em nenhum estado: `erro_lateral = 0` ocorre somente no estado válido (linha centrada).
-- **Rejeição inequívoca de não finitos:** `NaN`, `+Inf`, `−Inf` em `erro_lateral`, `confianca` ou coordenadas → tratados como entrada inválida, nunca propagados como comando.
-- **Sem geometria acionável fora do estado válido:** o controle não deve derivar movimento de `erro_lateral`, confiança ou coordenadas quando `linha_valida = false`.
+## 5. Geometria de Valida
 
-### 3.7 Entradas inválidas
+A geometria contém a posição canônica da linha na referência vertical: centroide horizontal `x_centroide` em `f64`, finito no domínio `[0,W−1]`, e `y_ref` inteiro válido. Se houver estimativa local na ROI, converta-a para o quadro inteiro antes da quantização.
 
-A visão deve rejeitar (ou sinalizar como inválida) qualquer quadro com:
+### 5.1 Quantização e erro lateral
 
-- `len(dados) < altura × stride`;
-- `largura == 0` ou `altura == 0`;
-- `stride < largura × bytes_por_pixel` (para o formato declarado);
-- `formato` desconhecido ou não suportado pela visão (incluindo `RGB24`/`YUV420` sem especificação completa);
-- `timestamp_captura` fora de ordem, duplicado, atrasado, expirado ou futuro (seção 3.8);
-- valores não finitos em campos de ponto flutuante, se houver.
+Quantize `x_centroide` com empates `0,5` para cima: `x_linha=floor(x_centroide+0,5)`. Verifique o domínio antes da operação; não sature entradas inválidas. O resultado `x_linha` é um índice `u32` no quadro; as conversões devem ser checked.
 
-Comportamento esperado ao receber entrada inválida: a visão **não** produz `erro_lateral` nem movimenta o robô; reporta `linha_valida = false` com um **código de motivo de rejeição**. Entrada inválida nunca resulta em comando de movimento implícito e nunca reutiliza uma observação anterior.
+Calcule só depois o erro inteiro, em `i64` para acomodar qualquer largura `u32` válida:
 
-### 3.8 Timestamp monotônico capturado, idade e ordem
+`erro_lateral=i64(x_linha)−i64(floor(W/2))`
 
-Cada quadro carrega um `timestamp_captura` capturado no momento da aquisição (câmera ou fonte de reprodução).
+A unidade é pixel do quadro inteiro. O sinal positivo indica linha à direita, negativo à esquerda. Zero significa linha centrada em `y_ref`; não é sentinela de ausência, indicação de parada nem autorização de avanço. A confiança, o estado e o frescor continuam obrigatórios.
 
-- **Unidade e domínio exatos:** `u64`, **microssegundos (µs)**, relógio monotônico da fonte de captura, domínio `[0, u64::MAX]`; estritamente não decrescente entre quadros sucessivos da mesma fonte.
-- **Origem compartilhada ou regra de conversão:** captura, visão e controle usam a **mesma origem** de relógio monotônico. Em **replay** (2B/2C/5A) o carimbo original é mantido e o relógio de replay é controlável/simulado. Após **reinício** da fonte de captura, qualquer nova origem deve ser declarada com sua regra de conversão (deslocamento), ou os quadros pré-reinício são considerados fora de domínio. Não se assume sincronia entre relógios distintos sem declaração explícita.
-- **Preservar o carimbo ao transportar a observação:** `timestamp_captura` viaja com a observação da visão para o controle **sem ser reescrito**; o controle não regenera nem rebaseia o carimbo.
-- **Regras de igualdade, futuro e subtração fora do domínio:**
-  - igualdade de timestamps (duplicado): descartado; não gera nova observação, não altera a referência de ordem.
-  - `timestamp_captura > agora` (futuro): fora do domínio, rejeitado (relógio adiantado ou reinício).
-  - subtração `agora − timestamp_captura` só definida quando `agora ≥ timestamp_captura`; caso contrário fora do domínio (rejeitar ou saturar, definido explicitamente; **nunca underflow de `u64**`).
-- **Idade do quadro:** `idade = agora − timestamp_captura`, onde `agora` é lido no **mesmo relógio monotônico** no instante em que o **controle consome** o quadro.
-- **Quem valida frescor no uso:** o **controle (consumidor)** valida a idade no momento da decisão; a visão pode pré-filtrar, mas a validação de frescor para uso no controle ocorre no controle.
-- **Referência de ordem:** o controle processa quadros na ordem crescente de `timestamp_captura`; a referência de ordem é o último timestamp aceito (high-water mark).
-- **Limite de validade (valor de 1D; regras de 1B):** o valor numérico de `IDADE_MAXIMA` é um parâmetro de **1D** (não fixo aqui). 1B fixa as **unidades (µs)** e as regras: quadro utilizável se `idade <= IDADE_MAXIMA` (**limite inclusivo**); expirado se `idade > IDADE_MAXIMA`. A comparação no limite é definida explicitamente: no limite exato o quadro ainda é válido. Se `IDADE_MAXIMA` não estiver configurado ou for inválido, o controle trata todo quadro como expirado (sem uso) — comportamento seguro por ausência de configuração válida.
-- **Expiração mesmo no silêncio:** sem novos quadros da câmera, a idade do último quadro cresce e ele expira ao passar do limite; ausência de quadros **não** implica frescor.
-- **Tratamento de inválidos/duplicados/atrasados com efeito explícito:** atrasado (fora de ordem ou expirado) e duplicado são **descartados**; não atualizam a referência de ordem, não produzem nova observação ativa e não geram movimento antigo. A **saída ativa** de movimento só é derivada de uma observação ativa válida e recente (eco da regra de 4B: nenhuma recuperação reutiliza comando antigo com base em quadro expirado).
-- **Retomada com observação nova:** após ausência ou expiração, o controle retoma somente ao receber um quadro válido e recente, atualizando a observação ativa a partir dele.
-- **Comunicação operacional e comando novo:** movimento é permitido somente com **comunicação operacional** (serial/heartbeat ativos, conforme 1A/4B) **+** quadro recente **+** linha válida; sem comunicação operacional não há comando novo de movimento (saída zero/parada). Todo comando de movimento é derivado de uma observação atual; nenhum comando é reenviado após expiração ou reinício.
+O domínio alcançável é `[-floor(W/2), W−1−floor(W/2)]`. A tabela explicita paridade e quantização:
 
----
+| Quadro / posição canônica | `x_ref` | Resultado |
+| --- | --- | --- |
+| `W=640`, bordas `0` e `639` | `320` | Erros `−320` e `+319`; erro `+320` exigiria coluna `640`, fora do quadro. |
+| `W=639`, bordas `0` e `638` | `319` | Erros `−319` e `+319`; coluna `319` tem erro zero. |
+| `W=640`, centroide `320,5` | `320` | Quantiza para `321`, erro `+1`. |
+| `W=639`, centroide `318,5` | `319` | Quantiza para `319`, erro zero. |
+| `W=640`, `x0=100`, `x_local=200` | `320` | Centroide global `300`, coluna `300`, erro `−20`. |
+| Centroide `NaN`, infinito ou fora de `[0,W−1]` | Não aplicável | `Invalida`, sem quantização por saturação. |
 
-## 4. Backend físico (separado do contrato interno)
+### 5.2 Ângulo opcional
 
-O contrato interno acima é independente do backend físico de captura. O backend físico é de responsabilidade da fase **5B — Captura CSI** e da fase **10A — Câmera no Pi**, e inclui, sem se limitar a:
+`angulo_graus`, quando presente em `Valida`, é `f64` em graus, sem quantização em ponto fixo. Use um par de pontos canônicos finitos dentro do quadro, orientado em y: `(x_distante,y_distante)` e `(x_proximo,y_proximo)`, com `y_distante < y_proximo`. A fórmula única é:
 
-- seleção e encapsulamento do backend da Camera Module 2 (CSI);
-- entrega, erro e fim de captura;
-- orientação nativa do sensor e conversão para o formato da seção 3.1;
-- latência real de captura;
-- estabilidade de quadros na montagem física.
+`atan2(x_distante−x_proximo, y_proximo−y_distante)*180/pi`
 
-**Valores a medir (não definidos neste contrato):** taxa de quadros, latência captura→visão, jitter do timestamp, orientação nativa do sensor CSI, formato nativo entregue pelo backend. Esses valores são medidos apenas com dispositivo real (fase 10) e não são afirmados aqui.
+A referência é para cima no quadro. O sinal positivo indica inclinação para a direita ao ir do ponto próximo ao distante; negativo, para a esquerda. O domínio é aberto `(-90,90)`; verifique também o resultado representado em `f64`.
 
-Nada neste documento autoriza uso de câmera, serial, Mega 2560, PCB ou pista.
+Sem dois pontos adequados, o ângulo fica ausente. O consumidor não preserva o ângulo antigo nem substitui a ausência por zero. Um ângulo presente não finito ou fora do domínio invalida a observação inteira. Um resultado numérico inválido não deve ser ocultado como ausência. Este contrato não define a política de controle quando o ângulo está ausente.
 
----
+Exemplos com ponto próximo `(320,400)`:
 
-## 5. Exemplos concretos e checagens de contrato em papel
+| Ponto distante | Resultado |
+| --- | --- |
+| `(320,300)` | `atan2(0,100)=0°`: alinhamento. |
+| `(420,300)` | `atan2(100,100)=+45°`: inclinação à direita. |
+| `(220,300)` | `atan2(−100,100)=−45°`: inclinação à esquerda. |
+| Apenas ponto próximo, ou par com y iguais | Ângulo ausente: falta par adequado; não significa `0°`. |
 
-Quadro exemplo: `largura = 640`, `altura = 480`, `x_ref = 320`.
+## 6. Ativação de fonte, época e relógio
 
-| Cenário | `x_linha` estimado | `erro_lateral` | Interpretação para o controle |
-|---------|-------------------|----------------|-------------------------------|
-| Linha à esquerda | 200 | −120 | linha 120 px à esquerda do centro; controle corrige para a esquerda (sinal negativo) |
-| Linha centrada | 320 | 0 | linha no centro; avanço em reta (zero ≠ parada, zero ≠ ausência) |
-| Linha à direita | 440 | +120 | linha 120 px à direita do centro; controle corrige para a direita (sinal positivo) |
-| Linha à borda direita (L=640) | 639 | +319 | limite máximo alcançável com índice inteiro; +320 não existe |
-| Linha ausente | — | indefinido | `linha_valida = false`, `confianca ≈ 0`; perda de linha, não desvio |
-| Linha ambígua | 320 (candidato fraco) | 0 (baixa confiança) | `linha_valida` falso ou confiança baixa; controle reduz avanço, não confia cegamente |
-| Entrada inválida | — | rejeitado | `dados` truncado, `largura = 0`, timestamp fora de ordem etc.; `linha_valida = false`, código de motivo, nenhum movimento |
+O controle ativa explicitamente uma nova `epoca_fonte` a cada troca ou reinício da fonte, inclusive ao reiniciar o mesmo arquivo de replay. Na ativação, invalida a atuação, bloqueia movimento, solicita STOP/zero lógico, limpa fila e observação ativa e inicializa o marcador temporal vazio **somente para a nova época**. Não reutiliza identificadores numa execução.
 
-**Checagens de contrato em papel (não são testes de software nem de hardware):**
+A associação entre identificador e ativação permite recusar mensagens atrasadas da época anterior, mesmo que seu timestamp pareça fresco. Limpar a fila não substitui essa identificação. Fonte sem época ativa ou sem relógio comparável não habilita movimento.
 
-- **Padding / truncamento:** `L = 4`, `A = 2`, `stride = 4` → slice exato de 8 bytes. `len = 7` → rejeitado (`dados` insuficiente). `len = 9` com excedente declarado → aceito; o byte 9 é excedente explícito, não pixel. Os bytes de padding da **última linha** (linha 1, bytes 4..7 de cada linha se `stride > largura`) não são interpretados.
-- **Imagem assimétrica com orientação e recorte:** `L = 639`, `A = 479`, `orientacao = FLIP_H`, recorte de colunas `[100, 500)`. A orientação é aplicada **antes** do recorte: ponto do buffer `(x = 150, y = 200)` → canônico `(L − 1 − 150, 200) = (488, 200)`; só então se aplica o recorte em coordenadas canônicas. Qualquer deslocamento do recorte para coordenadas globais deve ser declarado pela política de recorte.
-- **Paridade (centros e bordas):** veja a tabela de 3.3. `L = 640` (par): `x_ref = 320`, erro ∈ `[−320, +319]`, bordas assimétricas. `L = 639` (ímpar): `x_ref = 319`, erro ∈ `[−319, +319]`, centro exato e bordas simétricas.
-- **Estados:** válido (erro +40, confiança 0,95 → movimento corretivo); ausente (`linha_valida = false`, erro indefinido → perda de linha); ambígua (dois candidatos, confiança 0,45 → cautela); entrada inválida (slice truncado, motivo `dados_insuficientes` → nenhum movimento).
-- **Relógio simulado em papel:** `agora = 10_000_000 µs`, `timestamp = 9_990_000 µs` → `idade = 10_000 µs`; com `IDADE_MAXIMA = 10_000 µs` → **válido** (limite inclusivo); `idade = 10_001 µs` → expirado. Duplicado (mesmo `timestamp`) → descartado, não altera referência de ordem. Futuro (`timestamp = 10_000_001 µs > agora`) → fora do domínio, rejeitado. Silêncio: decorridos `10_001 µs` sem novo quadro, o último expira mesmo sem novo quadro chegando.
+O marcador temporal `M` é opcional por época; vazio não equivale a zero. Assim, o primeiro carimbo `0` pode ser aceito se fresco e comparável. Depois de preenchido, somente um carimbo estritamente maior pode avançá-lo, observadas as regras da seção 7.
 
----
+O identificador não faz wrap: se o mecanismo de épocas esgotar seus identificadores, não ativa outra época e mantém movimento bloqueado. Se `M=u64::MAX`, nenhum carimbo maior existe nessa época; repetição é duplicata e não se reinicia `M` para contornar isso. A continuidade exige ativação explícita de outra época sem reutilização e domínio comparável válido. Se o próprio relógio não puder continuar em `u64`, bloqueie movimento; nova época não autoriza wrap do relógio nem conversão silenciosa.
 
-## 6. Parâmetros dependentes de 1D (em aberto)
+### 6.1 Captura live
 
-Os seguintes parâmetros são **referenciados, não definidos**, neste contrato porque dependem da fase **1D — Casos e métricas** (ainda em construção):
+O adaptador live mapeia o instante de aquisição ao mesmo domínio monotônico em microssegundos usado pelo controle. Deve estabelecer e validar a conversão, com aritmética checked, antes da entrega. Não usa hora civil nem instante de entrega para disfarçar uma aquisição incomparável. Se não consegue estabelecer comparabilidade, não entrega observação apta à ativação de movimento.
 
-- valor numérico do **limite máximo de idade** do quadro para uso no controle (`IDADE_MAXIMA`; 1B fixa unidades µs, regra de limite inclusivo e expiração no silêncio);
-- ponto de referência vertical (linha de varredura da pista no quadro);
-- metas provisórias de erro lateral máximo, tempo de ciclo e parada;
-- critérios de retas, curvas, cantos, lacunas e perda de linha (cenários de 1D);
-- tratamento de cruzamentos (regra aplicável ou caso ambíguo sem manobra definida, conforme 1D).
+### 6.2 Replay
 
-Qualquer código que leia esses valores deve tratá-los como configuráveis, não como constantes fixas neste documento.
+Na ativação da época de replay, fixe `base_mono_us` no relógio monotônico escolhido para esse replay, o mesmo consultado pelo controle, real ou simulado. Fixe `primeiro_carimbo_gravado` no primeiro registro da sequência. A única normalização é:
 
----
+`timestamp_captura_us=base_mono_us+(t_gravado−primeiro_carimbo_gravado)`
 
-## 7. Evidência primária e rastreabilidade
+A subtração e a soma são checked em `u64`. O primeiro registro tem diferença zero e normaliza para `base_mono_us`; não se recalcula a base a cada entrega. `t_gravado` é preservado apenas como metadado de rastreio. O carimbo normalizado entra no quadro e segue inalterado até o controle.
 
-Fontes consultadas (leitura direta, sem afirmação de capacidade não testada):
+Sem primeiro carimbo válido, não há normalização nem entrega apta ao movimento. `t_gravado < primeiro_carimbo_gravado` causa rejeição por underflow, não rebase. Overflow da soma causa rejeição, nunca wrap ou saturação. Carimbos gravados iguais geram carimbos normalizados iguais: são duplicatas após a primeira aceitação. Entrega adiantada em relação ao relógio escolhido é futuro e deve ser rejeitada; o controle não a limita a `agora`.
 
-- `docs/PLANO-10-FASES.md` — item 1B define o escopo deste contrato; item 1D define casos e métricas em aberto referenciados na seção 6.
-- `docs/REESTRUTURACAO.md` — câmera: Raspberry Pi Camera Module 2 via CSI; primeira entrega: seguimento de linha; `src/vision/` reservado para processamento visual; lógica de controle testável no desktop com entradas simuladas.
-- `AGENTS.md` — regras do projeto e de testes; nenhum pacote AVR/firmware inicializado.
-- `PROJECT_PREFERENCES.md`, `CURRENT_STATUS.md`, `START_HERE.md` (raiz do repositório).
+Exemplo numérico de troca e replay:
 
-Fatos verificados neste documento: apenas o conteúdo dos documentos acima e a estrutura de contrato abstrato nele definida. Pendências: backend CSI real, valores de tolerância, pinagem PCB, protocolo USB, o valor numérico de `IDADE_MAXIMA` e a linha de referência vertical (1D), e todos os parâmetros de 1D.
+1. Na época live `E41`, `agora=10_000_000`, uma observação de captura `9_990_000` tem idade `10_000 µs`.
+2. Em `agora=10_020_000`, o controle ativa replay `E42`: solicita STOP lógico, limpa fila/ativa e inicia `M` vazio. Fixa `base_mono_us=10_020_000` e `primeiro_carimbo_gravado=700_000`.
+3. O registro `t_gravado=700_000` normaliza para `10_020_000`; entregue nesse instante tem idade zero. `t_gravado=730_000` normaliza para `10_050_000`; entregue em `10_060_000` tem idade `10_000 µs`.
+4. Um quadro atrasado de `E41`, mesmo com captura `10_055_000`, é recusado por época alheia. Não altera `M` nem a observação de `E42`.
+5. Outro registro `730_000` normaliza para `10_050_000`: duplicata se esse carimbo já foi aceito. Em um cenário independente de entrega adiantada, registro `740_000` normaliza para `10_060_000`; entregue em `10_055_000`, é futuro e rejeitado sem avanço de `M`.
 
----
+Com `base_mono_us=u64::MAX−5` e diferença gravada `6`, a soma falha: não entrega um carimbo pequeno após wrap. Com primeiro carimbo `700_000` e registro `699_999`, a subtração falha.
 
-## 8. Pendências e não-afirmações
+## 7. Frescor, ordem e atuação
 
-- Não há afirmação de que a Camera Module 2 entregue `GRAY8`, `RGB24` ou `YUV420` nativamente; isso é de backend físico (fase 5B/10A).
-- Não há afirmação de taxa de quadros, latência, estabilidade ou orientação nativa do sensor CSI (medir apenas com dispositivo real).
-- Não há valor numérico de `IDADE_MAXIMA` nem da linha de referência vertical (1D).
-- Não há valores de erro máximo, tempo de ciclo ou parada (dependem de 1D).
-- Não há integração com protocolo USB/serial (1A) nem com a PCB do Mega (1C).
-- A direção/ângulo da linha é extensão não interoperável neste contrato; a interface concreta 3C→4A fica para a integração.
-- Nenhum comportamento de movimento foi implementado nem testado; este documento é somente especificação de contrato.
-- As checagens da seção 5 são exemplos e fronteiras em papel; não são testes de software nem de hardware.
+O controle valida frescor no instante de cada decisão, mesmo que a visão tenha pré-filtrado quadros. `agora` e `timestamp_captura_us` pertencem ao mesmo domínio monotônico da época ativa.
 
----
+Defina `idade=agora−timestamp_captura_us` com subtração checked somente após verificar `timestamp_captura_us <= agora`. Uma amostra é fresca exclusivamente em `0 <= idade < IDADE_MAXIMA`; em `idade >= IDADE_MAXIMA` está expirada. Futuro não é idade zero por saturação.
 
-## 9. Pontos de integração
+`IDADE_MAXIMA` é um parâmetro positivo `u64` em microssegundos. Ausência, zero ou valor não representável é configuração inválida: bloqueia movimento, limpa a ativa e solicita STOP/zero lógico. A fixture declara provisoriamente **`200 ms = 200_000 µs`**; isso não é valor de bancada nem medição física.
 
-| Ponto | Fase relacionada | Natureza da integração |
-|-------|------------------|------------------------|
-| Formato do quadro, stride, padding, timestamp | 1B (este documento) | consumido por 3A–3D (visão) e 4A–4D (controle) |
-| Erro lateral, confiança, linha válida, estados | 1B (este documento) | consumido por 4A (correção de direção) e 4B (estados/bloqueios) |
-| Direção/ângulo da linha | 1B (extensão não interoperável) | interface concreta a definir entre 3C e 4A na integração |
-| Parâmetros de referência vertical, idade máxima, tolerâncias | 1D (casos e métricas) | preenchem seção 6 quando 1D for concluída |
-| Pinagem/polaridade/PWM PCB | 1C (referência da PCB) | backend físico, fora do escopo deste contrato |
-| Protocolo USB/serial Pi–Mega | 1A (protocolo USB) | transporte do comando de controle para o Mega, fora do escopo deste contrato |
-| Quadros sintéticos e reprodução | 2B (imagens de referência) | valida este contrato no desktop sem dispositivo |
-| Relógio controlável e fonte de quadros | 2C (dublês do Pi) | suporta verificação de frescor/ordem/expiração sem dispositivo |
+O controle mantém evento temporal independente de novos quadros. Ao atingir o vencimento da observação ativa, limpa-a, bloqueia movimento e emite/solicita STOP/zero lógico. Silêncio da câmera não pode impedir essa transição. Calcule o vencimento com soma checked ou compare idades sem overflow; jamais transforme falha aritmética em extensão da validade.
 
----
+Cada evento usa um único `agora`. Antes de processar novas entregas nesse instante, o controle:
+1. processa configuração inválida, troca de época e vencimento da ativa aplicáveis;
+2. retira um lote das entradas disponíveis no início do evento;
+3. processa as entregas desse lote em ordem crescente de ordinal (FIFO de publicação fixada por ordinal crescente e exclusivo atribuído na fila como metadado, não altera carimbo, época, formato GRAY8 ou fios de 1A), usando um só `agora`;
+4. o que entrar depois do corte vai ao próximo evento, sem bloquear por lacunas de ordinal e sem ordenar novamente por timestamp/variante.
 
-## 10. Verificação documental (este documento) e correção dos 8 achados
+Uma entrega no mesmo instante não desfaz STOP já solicitado. Se a primeira for de outra época/envelope inválido/não fresca, não avança `M`; não rouba elegibilidade da próxima válida. Expirar ou revogar a ativa não reinicia `M`. Uma revogação ou expiração no lote mantém STOP pendente e NUNCA libera comando de movimento nesse mesmo evento, mesmo se outra entrega mais nova atualizar ativa/M; manter retomada sujeita a 1A/observação fresca/comando novo conforme o texto.
 
-Realizada pelo próprio subagent-documentacao (sem delegação):
+### 7.1 Tabela fechada de decisões
 
-- **Arquivo produzido/editado exclusivamente:** `docs/FASE-1B-CONTRATO-VISAO-CONTROLE.md`. Nenhum outro arquivo foi tocado.
-- **Fontes:** leituras diretas confirmadas de `AGENTS.md`, `PROJECT_PREFERENCES.md`, `CURRENT_STATUS.md`, `START_HERE.md`, `docs/REESTRUTURACAO.md` e `docs/PLANO-10-FASES.md`.
-- **Comandos executados:** nenhum comando de build/teste durante a redação deste documento (escopo somente Markdown; sem uso de dispositivo).
-- **Verificação:** checagens de contrato em papel na seção 5 (padding/truncamento, imagem assimétrica com orientação e recorte, paridade, estados, relógio simulado). Não se alegam testes de software nem de hardware.
+Após as transições prévias, aplique a primeira linha de entrega que corresponda. Enquanto houver configuração obrigatória inválida, a primeira linha bloqueia também a instalação de ativa e o avanço de `M` por entregas. Nas linhas de descarte, a ativa anterior só permanece apta enquanto **seu próprio** prazo e todas as outras condições permitirem; descarte não renova valor, prazo, autorização ou comando.
 
-**Correção dos 8 achados (arquivo:seção/linhas de referência da versão anterior → nova especificação):**
+| Evento ou classe de entrega | Marcador `M` | Observação ativa | Atuação lógica |
+| --- | --- | --- | --- |
+| Configuração obrigatória inválida | Não avança | Limpa | Bloqueia e solicita STOP/zero. |
+| Troca/reinício de fonte ativado | Vazio na nova época; não reutiliza o da anterior | Limpa; limpa também fila | Bloqueia e solicita STOP/zero. |
+| Evento temporal com ativa em `idade >= IDADE_MAXIMA` | Não altera | Limpa | Bloqueia e solicita STOP/zero, inclusive sem entregas. |
+| Envelope ausente/malformado, época inválida/alheia ou domínio não comparável | Não altera | Não substitui nem prorroga a anterior | Descarte; nenhuma nova permissão ou comando. |
+| Época ativa e comparável, mas captura `> agora` | Não altera | Não substitui nem prorroga a anterior | Rejeita futuro sem saturar. |
+| Época ativa, captura não futura, `M` preenchido e captura `= M` | Não altera | Não substitui nem prorroga a anterior | Descarta duplicata. |
+| Época ativa, captura não futura, `M` preenchido e captura `< M` | Não altera | Não substitui nem prorroga a anterior | Descarta entrega atrás do marcador. |
+| Época ativa, captura não futura, `M` vazio ou captura `> M`, mas idade `>= IDADE_MAXIMA` | Não altera | Descarta a amostra recebida sem perturbar uma ativa ainda fresca | Não renova; mantém bloqueio se a ativa já venceu. |
+| Época ativa, captura `<= agora`, `M` vazio ou captura `> M`, idade `< IDADE_MAXIMA`, payload `Ausente`, `Ambigua` ou `Invalida` | Avança para captura, uniformemente para os três estados | Revoga/limpa | Bloqueia e solicita STOP/zero. |
+| Mesmas condições temporais da linha anterior, payload `Valida` conforme contrato | Avança para captura | Pode instalar/atualizar com a nova observação | Apenas torna a observação apta; movimento exige demais condições e novo comando na retomada. |
+| Lote com múltiplas entregas no mesmo `agora` ordenadas por ordinal FIFO: a primeira entrega elegível pela ordem FIFO avança `M` conforme seu payload (incluindo revogação); as subsequent entregas com mesmo timestamp são descartadas como duplicatas, sem avançar `M` nem renovar condições. Se a primeira for de outra época/envelope inválido/não fresca, `M` não é avançado e a próxima elegível na ordem FIFO é avaliada. | — | — | — |
 
-1. **Estados disjuntos (antigo :94–109/155):** seção 3.6 define estados disjuntos **válido / ausente / ambígua / entrada inválida** com dados e domínio de `erro_lateral` por estado; geometria acionável somente em **válido**; **zero não é sentinela**; rejeição inequívoca de não finitos. Refletido também na tabela de exemplos da seção 5.
-2. **Frescor, ordem e expiração (antigo :107–109/123–125):** seção 3.8 define quem valida frescor no uso (controle, no consumo), referência de ordem (high-water mark), tratamento de inválidos/duplicados/atrasados com efeito explícito sobre referência/observação/saída ativa, expiração mesmo no silêncio, comparação no limite (inclusivo), retomada com observação nova, comunicação operacional e comando novo.
-3. **Timestamp (antigo :113–125):** seção 3.8 fixa unidade exata (µs, u64) e domínio, origem compartilhada com regra de conversão para captura/replay/reinício, preservação do carimbo ao transportar a observação, e regras de igualdade/futuro/subtração fora do domínio (não underflow de u64).
-4. **GRAY8, stride, padding (antigo :48–54/101–106):** seção 3.1 define GRAY8 canônico (1 byte/pixel), índice e stride, regra de padding inclusive última linha, slice de comprimento exato ou excedente explícito, multiplicação/conversão/indexação verificadas, e RGB24/YUV420 como candidatos fora da base, rejeitados se não especificados por completo.
-5. **Buffer→canônico e orientação (antigo :53–63):** seção 3.2 define transformações exatas buffer→canônico para `NORMAL/ROT_180/FLIP_H/FLIP_V`, orientação vinculada à montagem/direita do robô, orientação prévia ao recorte, e conversão para coordenada global/canônica incluindo linha vertical (x constante).
-6. **Centros, paridade, arredondamento (antigo :56–75/147–155):** seções 3.2 e 3.3 definem centros dos pixels, tipo/arredondamento de referências e detecção, domínio realmente alcançável, exemplos par (640) e ímpar (639) em centros/bordas, e sem inferir movimento de erro zero.
-7. **Ângulo que cruza interface (antigo :77):** seção 3.4 declara que direção/ângulo exige unidade, intervalo, referencial, sinal e ausência definidos, senão é explícita **extensão não interoperável** (atenção à integração 3C/4A).
-8. **Seções e fontes (antigo :36/62/107/180):** corrigidas referências de seção (evidência primária é a seção 7, não 9; timestamp é seção 3.8; entradas inválidas é 3.7) e fontes para `AGENTS.md` na raiz da V2, com caminhos relativos ao repositório.
+Payload malformado num envelope novo e fresco é `Invalida` com motivo obrigatório. Não existe quinto estado nem tratamento permissivo de variante desconhecida. A validade temporal do envelope é decidida antes de usar seu payload.
 
-**Veredicto:** revisão documental concluída. O documento cobre os itens exigidos em 1B, separa contrato interno de backend físico/valores a medir, fixa unidades e regras de validade cabíveis a 1B (deixando o valor numérico da idade máxima e da linha vertical a 1D), traz exemplos e checagens em papel, e não edita nem usa documentos irmãos como autoridade. Sujeita à revisão humana do diff antes de integração (AGENTS.md, seção 5).
+Uma observação ativa é uma `Valida` temporalmente aceita; o marcador é o último carimbo novo e fresco aceito, **independentemente** do estado do payload. Por isso, uma entrega fresca `Ausente` também impede que uma `Valida` mais antiga volte a ser aceita. Descartes de envelope ou de amostra expirada não avançam o marcador.
+
+Movimento exige simultaneamente observação ativa `Valida` e fresca, perfil válido, link operacional e autorização conforme 1A. Após perda, expiração, troca de fonte ou outro bloqueio, a retomada exige uma observação nova que passe pelo contrato e um **novo comando**; não reaproveita comando antigo. Receber `Valida` não cancela uma parada pendente nem rearma automaticamente o protocolo.
+
+STOP/zero aqui é saída ou solicitação lógica do controle, não confirmação de emissão serial, rodas zeradas ou robô fisicamente imóvel. O frescor provisório de `200 ms` é distinto do orçamento C8 de emissão/rodas em 1D; não o redefine nem comprova seu cumprimento.
+
+### 7.2 Exemplos temporais em papel
+
+Com `IDADE_MAXIMA=200_000 µs` explicitamente na fixture e captura `1_000_000 µs`, as fronteiras são:
+
+| `agora` em µs | Idade | Resultado temporal |
+| --- | --- | --- |
+| `1_199_000` | `199 ms` | Fresca; ainda depende de estado, ordem, perfil, link e autorização. |
+| `1_200_000` | `200 ms` | Expirada no limite exato; limpa a ativa e solicita STOP/zero. |
+| `1_201_000` | `201 ms` | Expirada; silêncio não conserva a ativa nem renova prazo. |
+
+As sequências seguintes explicitam marcador, descartes e retomada:
+
+- **Descarte sem renovação:** ativa de captura `1_000_000`, `M=1_000_000`. Em `agora=1_100_000`, duplicata `1_000_000`, entrega `999_999`, época alheia, envelope sem época e futuro `1_100_001` são descartados. `M` e captura da ativa permanecem `1_000_000`; o vencimento continua `1_200_000`.
+- **Amostra expirada com ativa fresca:** em `agora=1_200_000`, ativa de captura `1_150_000` tem idade `50 ms` e `M=1_150_000`. Uma entrega de captura `1_000_000` já tem `200 ms` e também está atrás de `M`: é descartada sem tocar a ativa. Uma frente expirada maior que `M`, quando não há ativa, também não avança `M` nem instala observação.
+- **Payload negativo novo:** ativa de captura `1_000_000`, `M=1_000_000`; em `agora=1_100_000` chega `Ambigua` com captura `1_050_000`. A idade é `50 ms`: avança `M=1_050_000`, limpa a ativa e solicita STOP. `Ausente` e `Invalida` têm o mesmo efeito temporal e de bloqueio.
+- **Silêncio e entrega no mesmo instante:** ativa de captura `1_000_000` vence em `1_200_000`. O evento temporal limpa a ativa e solicita STOP antes de examinar uma nova `Valida` de captura `1_199_000` entregue nesse instante. Esta tem idade `1 ms` e pode atualizar ativa e `M`, mas não cancela STOP; retomada depende de link, autorização e novo comando.
+- **Frente expirada tardia:** sem ativa e `M=900_000`, em `agora=1_200_000` chega `Valida` de captura `1_000_000`. Apesar de maior que `M`, está expirada: permanece sem ativa, `M=900_000`, sem retomada.
+
+### Vetores de papel em §7.2
+
+**Precondição comum:** São ensaios independentes com perfil válido e época ativa comum às entregas. `agora=1_100_000 µs`, `M=1_000_000 µs`, ativa `Valida` de captura `1_000_000 µs` (idade 100 ms sob `IDADE_MAXIMA=200_000 µs`); sem expiração/troca/STOP prévios no evento.
+
+**Vector (a): mesmo carimbo e Ausente antes de Valida** — Em `agora=1_100_000`, duas entregas com o mesmo carimbo de captura `1_050_000` chegam simultaneamente: a primeira é `Ausente`, a segunda é `Valida`. Pela ordem FIFO de ordinal, a primeira (`Ausente`) avança `M=1_050_000`, limpa a ativa e solicita STOP. A segunda (`Valida`), tendo o mesmo timestamp, é descartada como duplicata conforme tabela, sem renovar. STOP permanece pendente.
+
+**Vector (b): timestamps crescentes, payload revogador seguido de Valida no mesmo lote** — Em `agora=1_100_000`, duas entregas no mesmo lote com timestamps crescentes: a primeira é `Ausente` com captura `1_050_000`, a segunda é `Valida` com captura `1_075_000`. Pela ordem FIFO, a primeira (`Ausente`) avança `M=1_050_000`, limpa a ativa e solicita STOP (STOP pendente). A segunda (`Valida`) atualiza a ativa e `M` conforme a tabela (`M=1_075_000`), mas STOP permanece pendente e nenhum comando de movimento é liberado nesse mesmo evento — a retomada requer novo comando conforme 1A/observação fresca.
+
+## 8. Parâmetros e integração
+
+O perfil deve declarar limiar de confiança, ROI, `y_ref` e `IDADE_MAXIMA` válidos. Os defaults explícitos de fixture (`0,5` e `200_000 µs`) servem aos exemplos e testes de desktop, nunca substituem configuração ausente do perfil nem medição de bancada. Referência vertical e tolerâncias dos cenários devem ser compatibilizadas na integração com 1D, sem alterar suas métricas por inferência.
+
+Os próximos passos integram este contrato nos pontos do plano:
+
+| Item | Responsabilidade de integração |
+| --- | --- |
+| 2B/2C | Fixtures determinísticas, fonte falsa, relógio controlável e eventos temporais sem câmera ou serial real. |
+| 3A | Validar layout, aplicar orientação antes da ROI e converter coordenadas locais para globais. |
+| 3C | Produzir estado discriminado, geometria quantizada, confiança e ângulo opcional conforme este contrato. |
+| 4A/4B | Consumir apenas `Valida` fresca; exercer sinal, bloqueio, expiração silenciosa e retomada sem comando antigo. |
+| 1A/1D | Compatibilizar autorização, novo comando, métricas e orçamento C8 sem tratar documentos em revisão como normas adicionais. |
+| 5A/5B | Implementar normalização única de replay e mapeamento monotônico do adaptador live. |
+| 10A–10D | Confirmar no hardware o que depende de captura, transporte, atuação, montagem e pista. |
+
+As tabelas e exemplos são especificações e checagens em papel, não resultados de teste executável ou físico. A validação de implementação deve cobrir layout exato, paridade, quantização, estados, ângulo ausente, épocas, replay, limites de idade e expiração no silêncio, somente com fixtures, mocks e relógio controlável antes da fase de hardware.

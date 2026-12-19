@@ -1,134 +1,104 @@
-# Fase 1D — Casos e métricas (seguimento de linha, desktop)
+# Fase 1D — Casos e métricas de seguimento de linha
 
-**Autor:** subagent-documentacao  
-**Escopo:** recorte dos cenários do primeiro marco (retas, curvas, cantos, lacunas e perda de linha) e tratamento de cruzamentos desconhecidos; metas provisórias de erro lateral, tempo de ciclo e tempo de parada para teste no desktop.  
-**Fontes:** `PLANO-10-FASES.md` (item 1D), `REESTRUTURACAO.md` (primeira entrega: seguir linha), `AGENTS.md`, `PROJECT_PREFERENCES.md`, `CURRENT_STATUS.md`, `START_HERE.md`.  
+Referência para quem prepara fixtures e verifica percepção, estados e parada no desktop. Define os casos mínimos e metas provisórias do [item 1D do plano](PLANO-10-FASES.md), conforme o escopo da [reestruturação](REESTRUTURACAO.md). Não descreve resultados medidos nem autoriza uso físico.
 
----
+Use somente imagens sintéticas ou gravadas, fonte falsa, transporte em memória e rodas simuladas. Obstáculos, resgate, garra e sensores auxiliares ficam fora deste marco. Câmera, serial e robô reais pertencem à fase 10.
 
-## 1. Fonte, escopo e regras gerais
+## Contratos e condições comuns
 
-### 1.1 O que este documento define
+O [contrato 1B de visão e controle](FASE-1B-CONTRATO-VISAO-CONTROLE.md) define estrutura, coordenadas, estados, época, ordem e frescor. O [contrato 1A USB](FASE-1A-PROTOCOLO-USB.md) define sessão, autorização, rearme e corte local. Esta referência não altera essas interfaces.
 
-Define, para verificação no desktop (sem robô, sem câmera real, sem dispositivo serial):
+- Use os estados `Valida`, `Ausente`, `Ambigua` e `Invalida` de 1B. Lacuna e canto são cenários, não variantes adicionais da observação.
+- Ausência ou ambiguidade nunca significa erro zero. Erro lateral zero com percepção válida tampouco autoriza movimento por si só.
+- A retomada exige quadro novo e fresco, saída de percepção `Valida`, perfil válido, sessão operacional e autorizações/rearme aplicáveis conforme 1A. Gere somente comando novo; não reproduza pendências nem reaproveite movimento anterior. Uma observação válida não cancela STOP pendente.
+- Todos os valores desta referência são metas provisórias de desktop, não medidas de latência, frenagem ou desempenho físico.
 
-- a matriz de casos de entrada (retas, curvas, cantos, lacunas, perda de linha, cruzamentos desconhecidos);
-- as metas provisórias de erro lateral, tempo de ciclo e tempo de parada;
-- a separação entre métrica de percepção/visão, métrica de controle, trajetória simulada e parada;
-- as convenções de sinal, diferença entre linha ausente/ambígua e erro zero, e proibição de retomada de comando velho.
+## Matriz de casos
 
-### 1.2 O que fica fora deste documento
+As condições e critérios de cada caso são:
 
-Obstáculo, resgate, garra e sensores auxiliares não fazem parte deste marco (conforme `PLANO-10-FASES.md` e `REESTRUTURACAO.md`). Nenhum caso destes aparece na matriz.
+| Caso | Entrada da fixture | Resultado e critério de aprovação |
+| --- | --- | --- |
+| C1 — Reta centrada | Linha centrada na referência do quadro canônico completo. | Estimar geometria `Valida`; aplicar os critérios da seção Visão. |
+| C2 — Reta deslocada | Linha a 40 px à direita ou à esquerda do eixo, com verdade conhecida. | Avaliar somente estimação pela seção Visão, desde a amostra inicial. Não exigir convergência em sequência aberta. |
+| C3 — Curva à esquerda | Curva com verdade geométrica conhecida em cada quadro. | Estimar geometria `Valida`; aplicar os critérios da seção Visão. |
+| C4 — Curva à direita | Espelho de C3 no quadro canônico. | Estimar geometria `Valida`; aplicar os critérios da seção Visão com sinal espelhado. |
+| C5A — Canto com continuação visível | Canto de aproximadamente 90°, com geometria utilizável em `y_ref` e continuação visível. | Testar visão pela seção Visão, sem extrapolar além do segmento visível. |
+| C5B — Canto sem continuação | A linha desaparece no canto, sem evidência de continuação. | Seguir C7; não exigir 20 detecções depois da perda. |
+| C6 — Lacuna visível | Interrupção curta com bordas visíveis e eventos de entrega controlados. | Testar máquina de estados e janela pela seção Lacuna e ambiguidade; não aplicar a métrica de 20 quadros. |
+| C7 — Perda de linha | Quadro estruturalmente válido produz a primeira observação `Ausente`, com saída inicialmente não zero. | Bloquear movimento e solicitar STOP/zero, sem comando antigo. Aprovar pelos prazos da seção Tempo de parada. |
+| C8 — Silêncio da câmera | Interromper entregas após um quadro aceito, partindo de movimento. | Expirar a observação sem depender de nova entrega e solicitar STOP/zero. Aprovar pelos prazos da seção Tempo de parada. |
+| C9 — Cruzamento desconhecido | Interseção sem regra aplicável, com saída inicialmente não zero. | Classificar `Ambigua`, não executar manobra e revogar a saída antiga: solicitar STOP e verificar rodas simuladas em zero. Não aplicar a métrica de 20 quadros. |
 
-### 1.3 Convenções obrigatórias
+C6 conserva evidência visual residual; C7 não tem evidência de linha. C9 não permite escolher ramo por suposição.
 
-- **Direita é erro positivo:** um desvio da linha para a direita do eixo do robô produz erro lateral positivo; esquerda, negativo.
-- **Linha ausente ou ambígua é distinta de erro zero:** erro zero só ocorre com linha detectada, centrada e com confiança válida. Ausência de linha ou detecção ambígua nunca se expressa como erro zero.
-- **Sem retomada de comando velho:** após perda, expiração ou parada, nenhuma recuperação reutiliza comando de movimento anterior.
-- **Lacuna visível é diferente de perda sem evidência:** uma interrupção curta da linha com bordas ainda visíveis é classificada como lacuna visível; quadro válido sem qualquer marca de linha é perda de linha sem evidência.
-- **Cruzamentos desconhecidos:** classificados como AMBÍGUOS; sem manobra definida. Uma manobra só é executada se houver regra comprovadamente aplicável (documentada em 1B/1D e validada por caso focado); caso contrário, tratam-se como perda/parada.
-- **Não se afirma valor empírico nem medição em hardware:** todos os números abaixo são propostas provisórias para desktop, marcadas como tal, sujeitas a validação em pista (fase 10).
-- **O watchdog serial é regido pelo item 1A:** o valor do tempo de silêncio serial e a parada local do Mega ficam a cargo de 1A e serão harmonizados pela integração; este documento não inventa número de watchdog serial.
+## Visão
 
----
+Esta métrica se aplica **somente a C1–C4 e C5A**. Antes da execução, fixe os índices e a janela de exatamente 20 quadros estruturalmente válidos da fixture cuja verdade contenha linha utilizável. Documente dimensões, formato, stride, orientação, cadência, região de interesse (ROI), `y_ref`, limiar de confiança, carimbos e verdade por quadro. Declare a referência canônica completa e a conversão ROI → quadro de acordo com 1B; não escolha a janela com base nas detecções obtidas.
 
-## 2. Matriz de casos desktop
+Meça todas as posições horizontais no mesmo `y_ref` do quadro canônico completo, em pixels, com x crescente para a direita. Use a posição detectada quantizada conforme 1B e verdade expressa nessa mesma referência:
 
-| # | Caso | Condição de entrada (quadro sintético) | Classificação | Manobra esperada | Métrica principal | Critério de aprovação (provisório) |
-|---|------|----------------------------------------|---------------|------------------|-------------------|------------------------------------|
-| C1 | Reta centrada | Linha no centro do recorte, inclinação ≈ 0 | VÁLIDA | Seguir em reta; correção ≈ 0 | Erro lateral | \|erro\| ≤ meta em ≥ 95% dos quadros válidos da janela |
-| C2 | Reta com desvio inicial | Linha deslocada 40 px à direita ou esquerda no quadro inicial; verdade da fixture do desvio conhecida | VÁLIDA | Convergir ao centro; saturação limitada | Erro lateral + estabilização | \|erro\| ≤ meta dentro da janela de convergência de quadros válidos consecutivos após o desvio; pico de transiente limitado à banda de pico definida; sem extrapolação além do visível |
-| C3 | Curva à esquerda | Linha curva, concavidade para a esquerda; verdade da fixture da curva conhecida | VÁLIDA | Seguir curva; erro dentro de banda | Erro lateral | \|erro\| ≤ meta em ≥ 95% dos quadros válidos da curva |
-| C4 | Curva à direita | Linha curva, concavidade para a direita (espelho de C3; direita = erro positivo); verdade da fixture da curva conhecida | VÁLIDA | Seguir curva; erro dentro de banda | Erro lateral | Idem a C3, espelhado |
-| C5 | Canto 90° | Linha com mudança brusca ≈ 90° dentro do recorte; verdade da fixture do canto conhecida; ramo A: continuação visível após o canto; ramo B: sem continuação (linha some no canto) | VÁLIDA (ramo A) / PERDA (ramo B, após T_line) | Ramo A: seguir a continuação visível; não extrapolar além do visível. Ramo B: parar sem comando velho | Erro lateral + detecção de canto | Não emitir correção além do segmento visível; ramo B para sem evidência de linha |
-| C6 | Lacuna visível | Linha interrompida por trecho branco curto dentro do recorte; bordas da linha visíveis antes e depois do trecho; verdade da fixture das bordas conhecida | LACUNA VISÍVEL | Manter avanço reduzido por janela curta com origem na detecção da interrupção; expiração da janela sem reaparecimento => parar sem comando velho; reaparecimento dentro da janela => retomar somente com comando recém-calculado | Tempo de parada / janela da lacuna | Janela com origem, limite e expiração definidos; reaparecimento dentro da janela => retomar com comando novo; expiração => parada sem comando velho |
-| C7 | Perda de linha sem evidência | Quadro válido (câmera OK), nenhuma marca de linha detectada; evento inicial = primeiro quadro válido consecutivo sem linha | PERDA | Avanço zero; correção zero; sem retomada de comando velho | Tempo de parada | Saída zero (comando de parada do Pi e rodas simuladas zeradas) ≤ T_line após o evento inicial |
-| C8 | Perda de quadro / câmera | Nenhum quadro novo entregue pela captura; evento inicial = primeiro prazo de quadro perdido (watchdog de quadro) sem novo quadro | FALHA DE VISÃO | Parada por watchdog de quadro | Tempo de parada | Saída zero (comando de parada do Pi e rodas simuladas zeradas) ≤ T_frame após o evento inicial |
-| C9 | Cruzamento desconhecido | Interseção não mapeada na sequência sintética; verdade da fixture da interseção conhecida; sem regra de cruzamento definida | AMBÍGUO | Sem manobra definida; zerar a saída antiga (inclusive partindo de movimento) e aguardar regra aplicável | Classificação | Não executar manobra sem regra comprovadamente aplicável; saída antiga zerada mesmo partindo de movimento |
+- `e_vis = x_detectado − x_verdade`: erro de estimação da visão.
+- `d = x_verdade − x_eixo`: deslocamento da linha em relação ao eixo; `x_eixo = floor(W/2)` do quadro canônico completo, não o centro da ROI.
 
-**Notas da matriz:**
-- C6 e C7 são intencionalmente distintos: C6 tem evidência geográfica residual (bordas); C7 não tem nenhuma.
-- C9 não gera movimento por decisão deste documento; a integração decide se uma regra de cruzamento entra em 1B/1D depois.
+Exemplo C2: `x_verdade = x_eixo + 40 px` e `x_detectado = x_verdade` resultam em `e_vis = 0 px` e `d = +40 px`. A visão acertou a posição mesmo com linha deslocada. Não há transiente excluído da avaliação de percepção. Convergência, oscilação e erro de trajetória em malha fechada pertencem às fases [7C e 8B do plano](PLANO-10-FASES.md), não a C2 em sequência aberta.
 
----
+A aprovação exige simultaneamente:
 
-## 3. Métricas e metas provisórias
+- Denominador fixo igual a 20, sem descartar nem repor quadros por resultado ruim.
+- Uma observação `Valida` com geometria conforme 1B em cada um dos 20 quadros: nenhuma ausência de observação nem estado `Ausente`, `Ambigua` ou `Invalida`.
+- Pelo menos 19/20 resultados com `|e_vis| <= 15 px` e pico de `|e_vis| <= 30 px` nos 20 resultados.
 
-Cada número abaixo é uma **proposta provisória para desktop**, expressa com unidade, ponto de medição, referência, amostra/métrica, relógio e condição de aprovação. Não há medição em hardware; validação em pista fica para a fase 10.
+Ausência de observação, estado não válido ou geometria incorreta além desses limites é resultado da visão e reprova o critério correspondente; não torna a fixture inválida. Se a estrutura ou a verdade da fixture estiver errada, ou a montagem do ensaio cortar a sequência fixada, o ensaio é **inválido e não aprovado**. Registre a causa e o responsável pela fixture/montagem, sem atribuir esse defeito ao detector.
 
-### 3.1 Erro lateral (percepção/visão)
+Para C6–C9 e C5B valem apenas os respectivos critérios de estado/tempo, não esta métrica de 20 quadros.
 
-| Item | Especificação |
-|------|---------------|
-| Unidade | pixels do quadro de referência (desktop); dimensões do quadro e do recorte de visão declaradas na fixture; equivalente em mm da pista somente como conversão pendente de calibração, não como medida |
-| Ponto de medição | centroide da linha detectada vs centro do recorte de visão, no plano da imagem; eixo horizontal do quadro com relação ao centro do recorte; direita = erro positivo |
-| Referência | eixo longitudinal do robô projetado na linha do quadro; verdade da fixture da posição da linha na sequência sintética |
-| Amostra / métrica | erro lateral por quadro válido; janela de 20 quadros válidos consecutivos; máximo e proporção dentro da banda; denominador = quadros válidos da janela (não o total entregue) |
-| Cadência | taxa de entrega de quadros do simulador (2C), declarada por sequência (ex.: quadros por segundo fixos) |
-| Relógio | relógio controlado simulado (2C), carimbo do quadro; não relógio de parede do hardware |
-| Mínimo | a janela só é avaliada quando completa (20 quadros válidos consecutivos); janela incompleta não é aprovada nem reprovada por descarte |
-| Meta provisória | banda de ±15 px; ≥ 95% dos quadros válidos da janela com \|erro\| ≤ 15 px; nenhum pico isolado > 30 px |
-| Quadros inválidos | quadros inválidos (sem linha detectável, corrompidos ou fora de ordem) não entram no numerador nem no denominador da janela; não há descarte oportunista de quadros válidos para melhorar a proporção |
-| Condição de aprovação | em cada sequência válida (C1–C5), janela completa de 20 quadros válidos consecutivos com proporção dentro da banda ≥ 95% e pico máximo ≤ 30 px |
-| Exemplo simples | reta com desvio inicial de 40 px para a direita: o controle deve trazer \|erro\| ≤ 15 px dentro de 8 quadros válidos consecutivos |
+## Lacuna e ambiguidade
 
-### 3.2 Tempo de ciclo (controle)
+Em C6, a origem da janela é a entrega ao controle da primeira observação da lacuna. A janela é fechada em `[0,100] ms` desde essa entrega; aos 100 ms ainda está aberta, aos 101 ms expirou. Use relógio lógico controlável e exercite esses limites, não uma contagem de quadros.
 
-| Item | Especificação |
-|------|---------------|
-| Unidade | milissegundos (ms) |
-| Ponto de medição | diferença do relógio de referência entre o início do processamento de um quadro e a emissão do comando de saída do controle |
-| Referência | relógio controlado simulado (2C), lógico (avanço e atrasos definidos pelo dublê), não relógio de parede do hardware |
-| Amostra / métrica | cada quadro válido processado na sequência desktop, amostrado no relógio de referência; 100% das amostras e pico máximo |
-| Relógio | relógio controlado simulado (2C), lógico com avanço/atrasos definidos |
-| Meta provisória | ≤ 50 ms por quadro (único teto); pico máximo ≤ 50 ms |
-| Condição de aprovação | sequência de 200 quadros sintéticos válidos processados; 100% das amostras com ciclo ≤ 50 ms; condição de amostragem = quadro válido entregue ao controle |
-| Exemplo simples | 200 quadros de uma reta sintética: cada ciclo, medido no relógio controlado, ≤ 50 ms |
+Dentro da janela, só permita avanço reduzido se houver geometria **nova e válida**, quadro fresco e todos os demais bloqueios e autorizações de retomada satisfeitos. Recalcule sempre o comando. Bordas visíveis não autorizam usar geometria antiga nem inventar continuação.
 
-### 3.3 Tempo de parada (parada — visão vs comunicação)
+Sem geometria válida, revogue o comando anterior e solicite STOP/zero. Ao expirar a janela sem recuperação elegível, mantenha o bloqueio e solicite parada. Recuperação tardia é aquisição nova **após parada**, com todas as autorizações e comando novo, nunca continuação da janela. Uma parada solicitada dentro da janela também não é cancelada pela recuperação.
 
-Este documento separa três origens de parada. O watchdog serial (silêncio na USB/serial) é regido por **1A** e não recebe número aqui; a integração harmoniza o orçamento dependente (orçamento de ciclo vs watchdog).
+Em C9, inicie em movimento para demonstrar a revogação: `Ambigua` deve impedir qualquer manobra, solicitar STOP e levar as rodas simuladas a zero. Começar já parado não demonstra esse critério. Não há regra de cruzamento definida neste marco.
 
-| Origem | Ponto de medição | Referência | Relógio | Meta provisória | Condição de aprovação |
-|--------|------------------|------------|---------|-----------------|-----------------------|
-| Perda de quadro / câmera (C8) | evento inicial = primeiro prazo de quadro perdido sem novo quadro, até comando de parada do controle e rodas simuladas zeradas | último quadro válido / evento inicial do watchdog de quadro | relógio controlado simulado (2C) | saída zero (comando do Pi e rodas simuladas zeradas) ≤ T_frame | em sequência com interrupção de quadros, comando de parada e rodas zeradas ≤ T_frame após o evento inicial |
-| Perda de linha sem evidência (C7) | evento inicial = primeiro quadro válido sem marca de linha, até confirmação de ausência de linha e comando de parada com rodas simuladas zeradas | primeiro quadro válido sem linha | relógio controlado simulado (2C) | saída zero (comando do Pi e rodas simuladas zeradas) ≤ T_line | em sequência com quadro válido sem linha, comando de parada e rodas zeradas ≤ T_line após o evento inicial |
-| Falha de comunicação (1A) | último byte válido recebido até parada local do Mega | último byte válido | relógio controlado (2C) / serial (1A) | **não definido aqui** — valor fixado em 1A e harmonizado pela integração | conforme critério de 1A; este documento não inventa número de watchdog serial |
+## Tempo de parada
 
-**Regras da parada:**
-- Perda de quadro ≠ perda de linha: C8 (sem quadro) aciona watchdog de quadro (T_frame); C7 (quadro sem linha) aciona perda de linha (T_line).
-- Retomada somente com: quadro recente e válido, linha válida, link operacional e, quando aplicável, rearme conforme 1A; o comando deve ser recém-calculado. Sem replay de comandos pendentes nem reutilização de comando antigo.
-- Após qualquer parada, nenhuma retomada reutiliza comando antigo; a retomada só ocorre com quadro recente e válido e linha válida novamente.
-- A integração entre 1D e 1A define se T_frame, T_line e o watchdog serial compartilham orçamento de tempo.
+Esta seção é a única fonte normativa dos prazos C7/C8 nesta referência. Use um **relógio lógico comum** para `t0`, `t_stop` e `t_zero`, distinto da medição real de ciclo. `t_stop` é o instante do comando de parada emitido pelo Pi ao transporte falso; não é somente a solicitação interna do controle. `t_zero` é o instante em que as rodas simuladas chegam a zero como consequência dessa parada.
 
----
+Os intervalos seguintes são fechados e se aplicam aos casos nominais com link simulado operacional, nos quais `t_zero >= t_stop`. Configure e registre o modelo de resposta das rodas e a entrega simulada para observar essa consequência, sem confundir ACK ou zero lógico com rodas paradas.
 
-## 4. Separação de responsabilidades
+| Caso | Origem `t0` | Emissão pelo Pi | Rodas simuladas em zero |
+| --- | --- | --- | --- |
+| C7 | Entrega ao controle da primeira observação `Ausente` em quadro estruturalmente válido, com saída inicialmente não zero. | `t_stop ∈ [t0, t0+50 ms]` | `t_zero ∈ [t_stop, t0+500 ms]` |
+| C8 | Captura do último quadro aceito antes do silêncio. | `t_stop ∈ [t0+200 ms, t0+250 ms]` | `t_zero ∈ [t_stop, t0+300 ms]` |
 
-| Domínio | O que mede | O que NÃO mede neste documento |
-|---------|------------|--------------------------------|
-| Percepção / visão | erro lateral, confiança, presença/ausência de linha, carimbo do quadro | tempo de ciclo, parada, trajetória do robô |
-| Controle | tempo de ciclo, correção limitada, saturação, saída zero | detecção de linha, decisão de parada por falta de quadro |
-| Trajetória simulada | correção de desvio inicial, oscilações em malha fechada (fases 7C/8B) | métricas de visão isoladas; parada por falha de comunicação |
-| Parada | tempo até saída zero para perda de quadro, perda de linha e (via 1A) comunicação | controle de curva, erro lateral em movimento |
+Em C8, o quadro só é fresco em `0 <= idade < 200 ms`: aos 199 ms está fresco, aos 200 ms expira e aos 201 ms está expirado. O vencimento bloqueia movimento e solicita STOP/zero mesmo sem novas entregas, conforme 1B. O intervalo até a emissão não estende o frescor; não existe segunda janela.
 
-Trajetória simulada é tratada nas fases 7C e 8B (`PLANO-10-FASES.md`); este documento declara que não confunde erro de estimação contra verdade da fixture (métrica de visão, 3.1) com desvio real da trajetória na malha fechada (fases 7C/8B), nem com parada.
+Os exemplos são contas documentais, com tempos em ms relativos a `t0`; “passa” significa somente que o par satisfaz os intervalos nominais:
 
----
+| Caso | `t_stop−t0` | `t_zero−t0` | Status exato e conta |
+| --- | --- | --- | --- |
+| C7 | 50 | 500 | Passa: `0 <= 50 <= 50` e `50 <= 500 <= 500`. |
+| C7 | 51 | 500 | Falha: `51 > 50`, emissão 1 ms atrasada. |
+| C7 | 50 | 501 | Falha: `501 > 500`, rodas 1 ms atrasadas. |
+| C8 | 250 | 300 | Passa: `200 <= 250 <= 250` e `250 <= 300 <= 300`. |
+| C8 | 251 | 300 | Falha: `251 > 250`, emissão 1 ms atrasada. |
+| C8 | 250 | 301 | Falha: `301 > 300`, rodas 1 ms atrasadas. |
 
-## 5. Dependências e pontos de integração
+Falhas de comunicação seguem os eventos e prazos explicitamente definidos na [seção 3 de 1A](FASE-1A-PROTOCOLO-USB.md#3-relógios-e-parada): lease desde o último MOVE aceito e sessão desde CONFIRM aceito, renovada somente por HEARTBEAT atual aceito. Registre também os eventos locais do Pi previstos ali. Não acrescente um watchdog serial genérico. O corte local pode ocorrer sem emissão de STOP pelo Pi; não imponha `t_stop <= t_zero` a esse corte. Os limites C7/C8 não substituem os prazos independentes de 1A nem prometem parada física.
 
-- **Depende de 1B (contrato câmera → visão → controle):** formato do quadro, convenção esquerda/direita, erro lateral, confiança, ausência de linha e instante associado ao quadro. Sem 1B, os pontos de medição de erro lateral e tempo de ciclo não têm referência.
-- **Depende de 1A (protocolo USB):** heartbeat, parada, rearme e watchdog serial. O tempo de parada por falha de comunicação é de 1A; a integração harmoniza qualquer orçamento dependente (ciclo de controle vs watchdog serial).
-- **Alimenta 2B (imagens de referência), 2C (dublês do Pi com relógio controlado), 4A–4D (controle), 8A–8D (regressão e falhas).**
-- Nenhum ponto de integração escreve em dispositivo real; tudo ocorre em fixtures, mocks e diretórios temporários no desktop.
+## Tempo de ciclo
 
----
+Meça com **relógio monotônico real** o intervalo entre início do processamento de cada quadro e emissão/entrega do comando ao transporte falso, incluindo percepção e controle. Não use o avanço do relógio lógico de falhas para medir duração computacional.
 
-## 6. Pendências e incertezas (não são afirmações)
+Fixe antes da execução uma sequência de 200 quadros sintéticos válidos e as condições do desktop: CPU, sistema, versão do programa/toolchain, perfil de build, configuração de visão/controle, dimensões/ROI e cadência. Use transporte em memória, sem câmera ou serial reais. Declare carga concorrente e qualquer aquecimento; não exclua amostras depois de conhecer os tempos.
 
-- Valores de erro lateral, tempo de ciclo e tempo de parada são **provisórios**; não foram medidos em hardware nem validados em pista.
-- O valor do watchdog serial está em aberto (1A) e será fixado na integração.
-- A regra de cruzamento aplicável, se houver, ainda não está definida; C9 permanece ambíguo até que tal regra seja comprovada.
-- A conversão de pixels para mm da pista depende de calibração de câmera e pista (pendente).
+Registre os 200 pares de instantes de início/fim, suas durações, o máximo e a quantidade de violações. Aprove somente com as 200 amostras completas e **cada ciclo <= 50 ms**. Exemplo de fronteira: 50 ms atende ao teto; 51 ms o viola, mesmo que os outros 199 ciclos atendam. São critérios propostos, não medições realizadas.
+
+## Registro e próximos passos
+
+Para cada ensaio, registre caso/ramo, identificação e índices da fixture, configuração, relógio usado, eventos de captura/entrega, estados de percepção e autorização, comandos novos, solicitações/emissões de parada e saídas simuladas. Guarde os valores individuais e a razão de aprovação, reprovação ou invalidade; não registre somente médias.
+
+Transforme estes critérios em fixtures e verificações nas fases 2B/2C, 4B, 7D e 8A–8D do [plano](PLANO-10-FASES.md). Compatibilize os contratos na integração sem trocar os eventos de referência. Conversão de pixels em distância, parâmetros físicos e confirmação em bancada/pista continuam dependentes de calibração e da fase 10. Esta especificação e seus exemplos não comprovam implementação, testes executados ou prontidão física; mudanças de segurança exigem revisão humana.

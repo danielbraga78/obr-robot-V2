@@ -13,9 +13,11 @@
 
 ## 1. Fixar os contratos e o escopo da pista
 
+Consulte o [índice de integração da Fase 1](FASE-1-CONTRATOS.md) para autoridades, interfaces e marcos de verificação de 2A–2D. Os contratos 1A–1D têm aprovação estática individual; a integração documental ainda requer validação independente e revisão humana, sem comprovar implementação ou testes executados.
+
 - **1A · Protocolo USB.** Especificar enquadramento, unidades de movimento, confirmação, heartbeat, parada e rearme. Usar o serial textual a 115200 baud do legado como ponto de partida e registrar o que a V2 precisa aceitar.
 - **1B · Contrato câmera → visão → controle.** Definir formato do quadro, convenção esquerda/direita, erro lateral, confiança, ausência de linha e instante associado ao quadro.
-- **1C · Referência da PCB.** Extrair pinagem, polaridade e canais PWM do sketch e da documentação da PCB. Registrar o comportamento de partida da V2; usar partida sem movimento como padrão até decidir o destino do autoteste legado.
+- **1C · Referência da PCB.** Extrair pinagem, polaridade e canais PWM do sketch e da documentação da PCB. Registrar partida/reset sem atuação de motores ou garra, com atuação lógica inicialmente travada e sem autoteste com movimento neste marco; qualquer retorno de autoteste com atuação exige mudança futura e revisão explícita.
 - **1D · Casos e métricas.** Recortar os cenários do primeiro marco (retas, curvas, cantos, lacunas e perda de linha) e tratar cruzamentos conforme a regra aplicável ou como caso ambíguo sem manobra definida. Fixar metas provisórias de erro, tempo de ciclo e parada para teste no desktop.
 
 ## 2. Preparar a verificação sem robô

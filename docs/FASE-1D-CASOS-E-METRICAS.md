@@ -26,8 +26,8 @@ As condições e critérios de cada caso são:
 | C5A — Canto com continuação visível | Canto de aproximadamente 90°, com geometria utilizável em `y_ref` e continuação visível. | Testar visão pela seção Visão, sem extrapolar além do segmento visível. |
 | C5B — Canto sem continuação | A linha desaparece no canto, sem evidência de continuação. | Seguir C7; não exigir 20 detecções depois da perda. |
 | C6 — Lacuna visível | Interrupção curta com bordas visíveis e eventos de entrega controlados. | Testar máquina de estados e janela pela seção Lacuna e ambiguidade; não aplicar a métrica de 20 quadros. |
-| C7 — Perda de linha | Quadro estruturalmente válido produz a primeira observação `Ausente`, com saída inicialmente não zero. | Bloquear movimento e solicitar STOP/zero, sem comando antigo. Aprovar pelos prazos da seção Tempo de parada. |
-| C8 — Silêncio da câmera | Interromper entregas após um quadro aceito, partindo de movimento. | Expirar a observação sem depender de nova entrega e solicitar STOP/zero. Aprovar pelos prazos da seção Tempo de parada. |
+| C7 — Perda de linha | Quadro estruturalmente válido produz a primeira observação `Ausente`, com saída inicialmente não zero. | Diminuir velocidade ao perder a linha, sem parar. Mantendo controle de direção. Aprovar pelos prazos da seção Tempo de ajuste. |
+| C8 — Silêncio da câmera | Interromper entregas após um quadro aceito, partindo de movimento. | Diminuir velocidade ao expirar a observação sem nova entrega. Mantendo controle de direção. Aprovar pelos prazos da seção Tempo de ajuste. |
 | C9 — Cruzamento desconhecido | Interseção sem regra aplicável, com saída inicialmente não zero. | Classificar `Ambigua`, não executar manobra e revogar a saída antiga: solicitar STOP e verificar rodas simuladas em zero. Não aplicar a métrica de 20 quadros. |
 
 C6 conserva evidência visual residual; C7 não tem evidência de linha. C9 não permite escolher ramo por suposição.
@@ -63,31 +63,31 @@ Sem geometria válida, revogue o comando anterior e solicite STOP/zero. Ao expir
 
 Em C9, inicie em movimento para demonstrar a revogação: `Ambigua` deve impedir qualquer manobra, solicitar STOP e levar as rodas simuladas a zero. Começar já parado não demonstra esse critério. Não há regra de cruzamento definida neste marco.
 
-## Tempo de parada
+## Tempo de ajuste
 
-Esta seção é a única fonte normativa dos prazos C7/C8 nesta referência. Use um **relógio lógico comum** para `t0`, `t_stop` e `t_zero`, distinto da medição real de ciclo. `t_stop` é o instante do comando de parada emitido pelo Pi ao transporte falso; não é somente a solicitação interna do controle. `t_zero` é o instante em que as rodas simuladas chegam a zero como consequência dessa parada.
+Esta seção é a única fonte normativa dos prazos C7/C8 nesta referência. Use um **relógio lógico comum** para `t0` e `t_start`, distinto da medição real de ciclo. `t_start` é o instante do comando de diminuição de velocidade emitido pelo Pi ao transporte falso; não é somente a solicitação interna do controle.
 
-Os intervalos seguintes são fechados e se aplicam aos casos nominais com link simulado operacional, nos quais `t_zero >= t_stop`. Configure e registre o modelo de resposta das rodas e a entrega simulada para observar essa consequência, sem confundir ACK ou zero lógico com rodas paradas.
+Os intervalos seguintes são fechados e se aplicam aos casos nominais com link simulado operacional, nos quais `t_start` marca o início da diminuição. Configure e registre o modelo de resposta das rodas e a entrega simulada para observar essa consequência, sem confundir ACK ou velocidade mínima com parada completa.
 
-| Caso | Origem `t0` | Emissão pelo Pi | Rodas simuladas em zero |
+| Caso | Origem `t0` | Emissão pelo Pi | Velocidade mínima atingida |
 | --- | --- | --- | --- |
-| C7 | Entrega ao controle da primeira observação `Ausente` em quadro estruturalmente válido, com saída inicialmente não zero. | `t_stop ∈ [t0, t0+50 ms]` | `t_zero ∈ [t_stop, t0+500 ms]` |
-| C8 | Captura do último quadro aceito antes do silêncio. | `t_stop ∈ [t0+200 ms, t0+250 ms]` | `t_zero ∈ [t_stop, t0+300 ms]` |
+| C7 | Entrega ao controle da primeira observação `Ausente` em quadro estruturalmente válido, com saída inicialmente não zero. | `t_start ∈ [t0, t0+50 ms]` | `t_min ∈ [t_start, t0+500 ms]` |
+| C8 | Captura do último quadro aceito antes do silêncio. | `t_start ∈ [t0+200 ms, t0+250 ms]` | `t_min ∈ [t_start, t0+300 ms]` |
 
-Em C8, o quadro só é fresco em `0 <= idade < 200 ms`: aos 199 ms está fresco, aos 200 ms expira e aos 201 ms está expirado. O vencimento bloqueia movimento e solicita STOP/zero mesmo sem novas entregas, conforme 1B. O intervalo até a emissão não estende o frescor; não existe segunda janela.
+Em C8, o quadro só é fresco em `0 <= idade < 200 ms`: aos 199 ms está fresco, aos 200 ms expira e aos 201 ms está expirado. O vencimento diminui velocidade mesmo sem novas entregas, conforme 1B. O intervalo até a emissão não estende o frescor; não existe segunda janela.
 
 Os exemplos são contas documentais, com tempos em ms relativos a `t0`; “passa” significa somente que o par satisfaz os intervalos nominais:
 
-| Caso | `t_stop−t0` | `t_zero−t0` | Status exato e conta |
+| Caso | `t_start−t0` | `t_min−t0` | Status exato e conta |
 | --- | --- | --- | --- |
 | C7 | 50 | 500 | Passa: `0 <= 50 <= 50` e `50 <= 500 <= 500`. |
 | C7 | 51 | 500 | Falha: `51 > 50`, emissão 1 ms atrasada. |
-| C7 | 50 | 501 | Falha: `501 > 500`, rodas 1 ms atrasadas. |
+| C7 | 50 | 501 | Falha: `501 > 500`, velocidade mínima 1 ms atrasada. |
 | C8 | 250 | 300 | Passa: `200 <= 250 <= 250` e `250 <= 300 <= 300`. |
 | C8 | 251 | 300 | Falha: `251 > 250`, emissão 1 ms atrasada. |
-| C8 | 250 | 301 | Falha: `301 > 300`, rodas 1 ms atrasadas. |
+| C8 | 250 | 301 | Falha: `301 > 300`, velocidade mínima 1 ms atrasada. |
 
-Falhas de comunicação seguem os eventos e prazos explicitamente definidos na [seção 3 de 1A](FASE-1A-PROTOCOLO-USB.md#3-relógios-e-parada): lease desde o último MOVE aceito e sessão desde CONFIRM aceito, renovada somente por HEARTBEAT atual aceito. Registre também os eventos locais do Pi previstos ali. Não acrescente um watchdog serial genérico. O corte local pode ocorrer sem emissão de STOP pelo Pi; não imponha `t_stop <= t_zero` a esse corte. Os limites C7/C8 não substituem os prazos independentes de 1A nem prometem parada física.
+Falhas de comunicação seguem os eventos e prazos explicitamente definidos na [seção 3 de 1A](FASE-1A-PROTOCOLO-USB.md#3-relógios-e-parada): lease desde o último MOVE aceito e sessão desde CONFIRM aceito, renovada somente por HEARTBEAT atual aceito. Registre também os eventos locais do Pi previstos ali. Não acrescente um watchdog serial genérico. O corte local pode ocorrer sem emissão de comando de diminuição pelo Pi; não imponha `t_start <= t_min` a esse corte. Os limites C7/C8 não substituem os prazos independentes de 1A nem prometem parada física.
 
 ## Tempo de ciclo
 

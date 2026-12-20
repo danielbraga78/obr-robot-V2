@@ -27,3 +27,13 @@ resultados de validação.
   somente para tarefas complexas.
 - Use modelos reserva de outro provedor somente após indisponibilidade explícita
   antes do início do trabalho.
+
+## Testes com imagens do projeto
+
+- Na fase de testes, devem ser usadas as imagens do projeto (em `imagens/README.md`)
+  para testar o seguimento de linha.
+- O aplicativo deve responder exatamente conforme indicado em
+  `imagens/README.md`, classificando situações segundo as 25 geometrias e
+  6 exemplos de interseções com marcadores verdes descritos neste guia.
+- Os testes devem usar somente fixtures, mocks e diretórios temporários; não
+  usar dispositivos físicos em testes automatizados.

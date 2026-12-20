@@ -2,14 +2,27 @@
 
 Fonte única da verdade para o estado do projeto.
 
-## Estado ativo após arquivamento (19/12/2026)
+## Atualização de validação desktop (19/12/2026)
+
+- Evidências: `/tmp/opencode/obr-independent-final-audit/`; comandos executados pela validação independente anterior, não repetidos nesta correção documental. Rust/Cargo 1.99.1, `CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=/tmp/opencode/obr-independent-final`.
+- `cargo fmt --check`, `cargo clippy --offline --locked --all-targets --all-features -- -D warnings` e `cargo build --offline --locked`: exit 0. `cargo test --offline --locked`: exit 101, **60 passaram e 1 falhou** até a interrupção por fail-fast; não executou o restante nem doctests.
+- `cargo test --offline --locked --no-fail-fast`: exit 101, **169 passaram e 1 falhou sem doctests**, mais **4 doctests aprovados**; total **173 aprovados de 174 executados**. Não somar os doctests novamente ao total.
+- Falha funcional e violação do requisito visual: `tests/geometria_desktop.rs::linha_real_sob_sombra_baixo_contraste_fica_registrada` retorna `Ambigua` para linha genuína sob sombra/baixo contraste. O bloqueio conservador não é êxito visual. As 20 receitas/amostras relatadas como `Ambigua` não demonstram a matriz nem uma janela de aprovação 1D.
+- Snapshot preservado: log de integridade com **38/38** entradas aprovadas. T1 restaurou **15 arquivos**, caracterizados por **78 testes**; não é restauração integral. T2/T3/T4 parciais; T5 (pipeline) e T9 (métricas/benchmark) ausentes. T6/T7 e a composição de controle de T8 têm apenas evidências isoladas/simuladas, não seguimento visual integrado completo.
+- Funções dos arquivos: `src/vision/` contém quadro/preparação, observação, segmentação e geometria parciais; `src/control/` contém fila, supervisor temporal e seguidor lógico. `tests/clock_2c.rs`, `frames_2c.rs`, `transport_2c.rs` e `integration_2c.rs` caracterizam dublês; `tests/support/` e `seguimento_integrado.rs` compõem simulação de testes. Não há `tests/controle/`; relógio/fonte falsos não são drivers, nem integração Pi+Mega.
+- Fases gerais **5–9 pendentes**, exceto mocks isolados de teste que não cumprem essas fases: 5 adaptadores Pi, 6 firmware/drivers Mega, 7 executáveis/malha fechada/ponta a ponta, 8 matriz de regressões/falhas, 9 artefatos ARM/AVR e prontidão. Fase **10 não executada**, sem bancada/pista. T5–T9 do plano desktop não são as fases 5–9 do plano geral.
+- Registro Git anterior à documentação: **34 arquivos não rastreados**, não contagem atual; `main` é a branch, não arquivo não rastreado. A raiz não é repositório; o alvo Git é `obr-robot-V2/`.
+- Desenho aprovado em conversa, embora a spec ainda contenha “não aprovado”; revisão humana do **diff crítico de código permanece pendente**. Não houve rede, hardware, câmera/serial real, ARM/AVR, benchmark, commit ou integração ao runtime nesta rodada.
+- Detalhamento por função, fase e evidência: [relatório de validação desktop](docs/SEGUIMENTO-DESKTOP-VALIDACAO.md). Os registros seguintes são históricos e não substituem esta atualização.
+
+## Histórico — estado ativo após arquivamento (19/12/2026)
 
 - Implementação de visão/biblioteca, testes, fixtures e planos/desenho aprovados para arquivamento foram preservados em [snapshot histórico](archive/2026-12-19-pre-reinicio/README.md): 26 movimentos, 11 cópias e backup adicional do status da raiz. SHA-256, bytes e permissões das 38 origens/cópias foram conferidos antes de remover as 26 origens.
 - O código Rust ativo contém apenas `src/main.rs`, ainda mínimo; `Cargo.toml`, `Cargo.lock`, configurações locais e demais arquivos foram preservados. Ativo: `fmt/clippy/test/build` exit 0, 0 testes validados; zero testes não demonstram funcionalidade
 - O snapshot passou novamente em 186 testes após o arquivamento; 3A e 2C permanecem parciais, sem demonstração de runtime ou hardware. A revisão humana do diff crítico permanece pendente
 - Os registros abaixo descrevem estados anteriores, não o pacote ativo. Caminhos dos 26 arquivos retirados devem ser consultados no snapshot; referências frágeis estão registradas no README dele.
 
-## Validação Pós-Arquivamento (19/12/2026)
+## Histórico — validação pós-arquivamento (19/12/2026)
 
 - Snapshot A confirmado: `obr-robot-V2/archive/2026-12-19-pre-reinicio` — sha256sum --check 38/38 exit0
 - Validação de ferramentas offline no snapshot:
@@ -59,4 +72,4 @@ Fonte única da verdade para o estado do projeto.
 
 - Raiz é diretório pai não repositório git; estado da V2 identificado em `obr-robot-V2/`.
 
-- Nenhum falso positivo detectado: todos os 20 testes existentes continuam passando sem alteração de comportamento.
+- Relato histórico, não conclusão da auditoria atual: “Nenhum falso positivo detectado: todos os 20 testes existentes continuam passando sem alteração de comportamento.” Isso não comprova matriz 1D nem elimina a falha visual registrada na atualização.

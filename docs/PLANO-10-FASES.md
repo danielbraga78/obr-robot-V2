@@ -38,7 +38,7 @@ Consulte o [índice de integração da Fase 1](FASE-1-CONTRATOS.md) para autorid
 
 - **4A · Correção de direção (1B, 1D).** Transformar erro lateral e direção da linha em correção limitada. Testar sinal da curva, simetria e saturação com observações sintéticas.
 - **4B · Estados e bloqueios (1A, 1B, 2C).** Permitir movimento somente com quadro recente, linha válida e comunicação operacional. Testar perda, expiração e retorno com relógio simulado; nenhuma recuperação pode reutilizar comando antigo.
-- **4C · Velocidade e limites (1A, 1D).** Definir avanço em reta e redução em curvas, com limites configuráveis. Testar que baixa confiança reduz o avanço e que um comando de parada tem prioridade sobre a suavização.
+- **4C · Velocidade e limites (1A, 1D).** Definir avanço em reta e redução em curvas, com limites configuráveis. Testar que baixa confiança reduz o avanço e que diminuição de velocidade tem prioridade sobre a suavização.
 - **4D · Compor o controlador (4A–4C).** Exercitar a sequência reta → curva → perda → retomada com observações simuladas e conferir os comandos gerados.
 
 ## 5. Desenvolver os adaptadores do Raspberry Pi
@@ -52,7 +52,7 @@ Consulte o [índice de integração da Fase 1](FASE-1-CONTRATOS.md) para autorid
 
 - **6A · Parser de comandos (2D).** Validar cada mensagem e seus limites com os vetores comuns em testes no desktop. Comando inválido não pode virar movimento.
 - **6B · Mistura dos motores (1A, 1C).** Converter avanço e correção em saídas limitadas para as rodas, com testes de direção, simetria, saturação e saída zero.
-- **6C · Watchdog e parada (1A, 1C).** Implementar a transição de partida, habilitação, parada e rearme com relógio simulado. Confirmar que perda de tráfego zera a saída mesmo sem ordem do Pi.
+- **6C · Watchdog e parada (1A, 1C).** Implementar a transição de partida, habilitação, diminuição de velocidade e rearme com relógio simulado. Confirmar que perda de tráfego diminui a saída mesmo sem ordem do Pi.
 - **6D · Drivers da PCB (1C, 2A).** Implementar os adaptadores AVR de serial, PWM e direção conforme a tabela da PCB. Conferir o mapeamento com saídas simuladas e a integração inicial por compilação cruzada.
 
 ## 7. Integrar os dois programas sem hardware
@@ -60,13 +60,13 @@ Consulte o [índice de integração da Fase 1](FASE-1-CONTRATOS.md) para autorid
 - **7A · Executável do Pi (3D, 4D, 5A–5D).** Ligar quadros, percepção, controle e USB. Demonstrar no desktop a opção de reproduzir quadros e capturar comandos sem abrir a câmera ou a serial real.
 - **7B · Executável do Mega (6A–6D).** Ligar parser, supervisão e saídas no firmware. Gerar o ELF completo e exercitar o mesmo fluxo com drivers substitutos no desktop.
 - **7C · Simulação em malha fechada (4D, 6B).** Criar um modelo simples que atualize a posição virtual do robô a partir dos comandos de roda e gere novas observações de linha. Demonstrar correção de desvios iniciais para ambos os lados.
-- **7D · Ponta a ponta (7A, 7B).** Passar quadros e bytes pelos dois programas ou seus núcleos, usando relógio e transporte simulados. Conferir a sequência quadro → comando → saída de roda → parada.
+- **7D · Ponta a ponta (7A, 7B).** Passar quadros e bytes pelos dois programas ou seus núcleos, usando relógio e transporte simulados. Conferir a sequência quadro → comando → saída de roda → controle de velocidade.
 
 ## 8. Cobrir regressões e falhas antes da pista
 
 - **8A · Regressão visual (7D).** Reproduzir retas, curvas, cantos, lacunas e variações de iluminação. Comparar a posição estimada e a proporção de quadros válidos com as expectativas de cada sequência.
 - **8B · Regressão de trajetória (7C, 7D).** Medir erro lateral, oscilações e saturação na simulação. Rodar a mesma trajetória com atrasos de quadro e diferentes desvios iniciais.
-- **8C · Falhas de visão (7D).** Injetar quadro vazio, atrasado, fora de ordem e perda de linha. Medir o tempo até a saída zero e verificar a transição ao receber quadros válidos novamente.
+- **8C · Falhas de visão (7D).** Injetar quadro vazio, atrasado, fora de ordem e perda de linha. Registrar a diminuição de velocidade e verificar a transição ao receber quadros válidos novamente.
 - **8D · Falhas da comunicação (7D).** Injetar silêncio, desconexão/reconexão, mensagem truncada e reinício simulado do Mega. Verificar parada, expiração do watchdog e ausência de movimento antigo após o rearme.
 
 ## 9. Validar os builds e preparar o ensaio
@@ -79,8 +79,8 @@ Consulte o [índice de integração da Fase 1](FASE-1-CONTRATOS.md) para autorid
 ## 10. Validar em bancada e na pista
 
 - **10A · Câmera no Pi (9D).** Abrir a Camera Module 2 real com a atuação desabilitada. Gravar imagens da montagem e conferir orientação, latência e estabilidade da captura.
-- **10B · USB e atuação em bancada (9D).** Gravar o Mega, confirmar a troca de mensagens sem movimento e, com as rodas suspensas, conferir direção, parada e corte por desconexão.
-- **10C · Pista em baixa velocidade (10A, 10B).** Validar retas e curvas; depois provocar perda de linha e confirmar a parada. Registrar quadros, comandos e configurações de cada percurso.
+- **10B · USB e atuação em bancada (9D).** Gravar o Mega, confirmar a troca de mensagens sem movimento e, com as rodas em diminuição de velocidade, conferir direção e corte por desconexão.
+- **10C · Pista em baixa velocidade (10A, 10B).** Validar retas e curvas; depois provocar perda de linha e confirmar a diminuição de velocidade. Registrar quadros, comandos e configurações de cada percurso.
 - **10D · Reproduzir e fechar o marco (10C).** Transformar falhas observadas em casos de reprodução no desktop, ajustar com base nesses casos e repetir na pista os testes afetados.
 
 As tarefas da fase 10 são passos operacionais; agende-as em sequência se só houver um robô. A simulação mede a lógica e suas respostas a falhas. A bancada e a pista confirmam o que depende de montagem, iluminação, latência real e aderência.

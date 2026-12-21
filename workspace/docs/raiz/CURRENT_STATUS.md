@@ -56,3 +56,101 @@ Fonte única da verdade. Atualizado apenas quando há mudança verificada de com
 - Raiz é diretório pai não repositório git; estado da V2 identificado em `obr-robot-V2/`.
 
 - Relato histórico, não conclusão da auditoria atual: “Nenhum falso positivo detectado: todos os 20 testes existentes continuam passando sem alteração de comportamento.” Isso não comprova matriz 1D nem elimina a falha visual registrada na atualização.
+
+## Análise de Contraste e Sombra (estudo experimental — 21/12/2026)
+
+### Contexto
+Este documento resume hallazgos experimentais sobre distribuições de intensidade de pixel,
+sombreamento e contraste no pipeline de visão da V2, executado em ambiente offline
+com `CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=/tmp/opencode/obr-c8-final-verify`.
+
+### Hallazgos Principais
+
+1. **`evidencia_residual` é acionado por QUALQUER pixel < 140 (fundo_min_ausencia)**
+   - O threshold `fundo_min_ausencia: 140` no `ConfigSegmentacao` faz com que
+     `evidencia_residual = true` quando **qualquer** pixel na ROI estiver abaixo 140.
+   - Isso inclui pixels da linha (valor 20 = `LINHA`) em casos normal/baixo-contraste,
+     não apenas pixels sombreados.
+   - Pixels de fundo (valor 220 = `FUNDO`) não acionam sozinhos (220 >= 140).
+
+2. **Bloqueio conservador promove `Valida` -> `Ambigua`**
+   No final de `geometria::estimator` (geometria.rs:374):
+   ```rust
+   match payload_linha(mascara.dominio, config, &intervalos, trilha) {
+       Ok(Payload::Valida(_)) if mascara.evidencia_residual => Payload::Ambigua,
+       Ok(payload) => payload,
+       Err(motivo) => invalidar(motivo),
+   }
+   ```
+   Quando `evidencia_residual` é `true` e a linha seria `Valida`, o resultado
+   é promovido para `Ambigua`. Isso é o "bloqueio conservador" documentado em
+   CURRENT_STATUS.md como "O bloqueio conservador não é êxito visual".
+
+3. **Sobreposição fundamental: linha presente + pixel abaixo threshold**
+   A fonte do problema: o próprio pixel da linha tem valor 20 (LINHA), que é
+   abaixo do threshold 140. Portanto, mesmo uma linha genuína e claramente
+   visível classificará como `Ambigua` se houver qualquer pixel abaixo 140 na ROI.
+   Isso cria sobreposição entre:
+   - "Linha normal" (linha=20 < 140 => `evidencia_residual=true` => `Ambigua`)
+   - "Linha sob sombra" (linha=20/100 < 140 + fundo sombreado < 140 => `Ambigua`)
+   - "Sem linha" (fundo=220 >= 140, sem residual => `Ausente`)
+
+### Resultados de Testes Experimentais
+
+O novo teste `tests/distribuicao_contraste.rs` (módulo experimental) caracterizou
+três cenários principais usando fixtures existentes e o pipeline completo
+(preparação -> segmentação → geometria):
+
+- **`distribuicao_baixocontraste_sombreado_test`**: PASSOU
+  - Cenário: C1 Baixo-Contraste + Sombra
+  - Linha genuína (x_verdade=320) detectada mas classificada como `Ambigua`
+  por `evidencia_residual=true`. Isso corresponde exatamente ao teste
+  `linha_real_sob_sombra_baixo_contraste_fica_registrada` que falha.
+
+- **`distribuicao_sem_linha_test`**: PASSOU
+  - Cenário: C4 Sem Linha (apenas fundo=220)
+  - Sem `evidencia_residual` (fundo 220 >= 140), resultado `Ausente` correto.
+
+- **`distribuicao_c1_normal_test`**: FALHOU (confirma a descoberta)
+  - Cenário: C1 Normal (linha clara, "sem sombra artificial")
+  - **Mesmo sem sombra artificial**, `evidencia_residual=true` porque o pixel
+    da linha tem valor 20 < 140. O resultado é `Ambigua` em vez de `Valida`.
+  - Isso demonstra que o problema afeta **todos** os casos onde o pixel da
+    linha está abaixo do threshold, não apenas casos com sombra.
+
+### Distribuição de Valores de Pixel por Cenário
+
+| Cenário | Fundo | Linha | evidencia_residual | Payload Final |
+|---------|-------|-------|-------------------|--------------|
+| c1-normal | 220 | 20 | **true** (linha < 140) | Ambigua (promovido) |
+| c1-baixo-contraste | 140 | 100 | **true** (ambos < 140) | Ambigua |
+| c1-sombra | 220 + sombra | 20 + sombra | **true** | Ambigua |
+| c4-sem_linha | 220 | - | false (nenhum < 140) | Ausente |
+
+### Limitações e Designe Notes
+
+- O threshold único `fundo_min_ausencia: 140` não distingue entre
+  "linha escura genuína" e "fundo sombra escura". Qualquer pixel abaixo 140
+  aciona o residual, promovendo `Valida` -> `Ambigua`.
+- O design conservador evita falsos positivos (classificar fundo como linha)
+  mas aceita o custo de rejeitar verdadeiras linhas under shadow/baixo-contraste.
+- Não foram criados novos thresholds nem implementações de produto.
+  Os valores documentados (140, 20, 100, 220) são os já existentes no código base.
+
+### Próximos Passos (pendentes de revisão humana)
+
+1. Decidir se o design conservador é aceitável ou se o threshold/decisão
+   de residual deveria ser mais granular (ex: verificar se a área "residual"
+   overlapa com a área da linha detectada).
+2. Atualizar `tests/geometria_desktop.rs::linha_real_sob_sombra_baixo_contraste_fica_registrada`
+   ou aceitar que ele retorna `Ambigua` para linhas genuínas under shadow.
+3. Documentar este comportamento nos contratos de visão (FASE-1B-CONTRATO-VISAO-CONTROLE.md
+   e FASE-1D-CASOS-E-METRICAS.md) para gerenciar expectativas.
+
+### Arquivos Modificados
+
+- `obr-robot-V2/workspace/docs/raiz/CURRENT_STATUS.md` — adicionada seção de
+  análise de contraste e sombra com hallazgos experimentais.
+- `obr-robot-V2/workspace/src/tests/distribuicao_contraste.rs` — novo teste
+  experimental que caracteriza distribuições de intensidade e evidencia
+  sobreposões (módulo de documento, não de produção).
